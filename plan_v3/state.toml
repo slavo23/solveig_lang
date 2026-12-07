@@ -1,0 +1,156 @@
+schema = 1
+active_task = "HARDEN-001"
+last_completed = "WORKFLOW-001"
+
+[[tasks]]
+id = "WORKFLOW-001"
+title = "Version-controlled agent workflow"
+status = "completed"
+priority = 1000
+authority = "autonomous"
+validation = "workflow"
+packet = "plan_v3/tasks/WORKFLOW-001.md"
+checkpoint = "plan_v3/checkpoints/WORKFLOW-001.md"
+depends_on = []
+context = [
+    "plan_v3/ARCHITECTURE.md#crate-responsibilities",
+    "plan_v3/CODE_GUIDE.md",
+]
+owner_gates = []
+
+[[tasks]]
+id = "HARDEN-001"
+title = "Verified bytecode execution boundary"
+status = "active"
+priority = 900
+authority = "autonomous"
+validation = "vm-runtime"
+packet = "plan_v3/tasks/HARDEN-001.md"
+checkpoint = "plan_v3/checkpoints/HARDEN-001.md"
+depends_on = ["WORKFLOW-001"]
+context = [
+    "plan_v3/ARCHITECTURE.md#crate-responsibilities",
+    "plan_v3/CODE_GUIDE.md#unsafe-rust",
+    "plan_v3/TYPE_REGISTRY.md",
+    "plan_v3/THEORY.md",
+    "plan_v3/decisions/ADR-0177-agent-workflow.md",
+]
+owner_gates = []
+
+[[tasks]]
+id = "HARDEN-002"
+title = "Compiler nesting protection"
+status = "ready"
+priority = 800
+authority = "autonomous"
+validation = "compiler"
+packet = "plan_v3/tasks/HARDEN-002.md"
+checkpoint = "plan_v3/checkpoints/HARDEN-002.md"
+depends_on = ["HARDEN-001"]
+context = [
+    "plan_v3/ARCHITECTURE.md",
+    "plan_v3/CODE_GUIDE.md",
+]
+owner_gates = []
+
+[[tasks]]
+id = "HARDEN-003"
+title = "Guaranteed IO cancellation and shutdown"
+status = "ready"
+priority = 700
+authority = "autonomous"
+validation = "vm-runtime"
+packet = "plan_v3/tasks/HARDEN-003.md"
+checkpoint = "plan_v3/checkpoints/HARDEN-003.md"
+depends_on = ["HARDEN-002"]
+context = [
+    "plan_v3/ARCHITECTURE.md",
+    "plan_v3/CODE_GUIDE.md",
+    "plan_v3/THEORY.md",
+]
+owner_gates = []
+
+[[tasks]]
+id = "HARDEN-004"
+title = "Process lifecycle and scheduler memory reclamation"
+status = "ready"
+priority = 600
+authority = "autonomous"
+validation = "vm-runtime"
+packet = "plan_v3/tasks/HARDEN-004.md"
+checkpoint = "plan_v3/checkpoints/HARDEN-004.md"
+depends_on = ["HARDEN-003"]
+context = [
+    "plan_v3/ARCHITECTURE.md",
+    "plan_v3/CODE_GUIDE.md",
+    "plan_v3/TYPE_REGISTRY.md",
+]
+owner_gates = []
+
+[[tasks]]
+id = "HARDEN-005"
+title = "Total runtime resource accounting"
+status = "ready"
+priority = 500
+authority = "autonomous"
+validation = "vm-runtime"
+packet = "plan_v3/tasks/HARDEN-005.md"
+checkpoint = "plan_v3/checkpoints/HARDEN-005.md"
+depends_on = ["HARDEN-004"]
+context = [
+    "plan_v3/ARCHITECTURE.md",
+    "plan_v3/CODE_GUIDE.md",
+    "plan_v3/TYPE_REGISTRY.md",
+]
+owner_gates = []
+
+[[tasks]]
+id = "HARDEN-006"
+title = "Responsive cancellable LSP checks"
+status = "ready"
+priority = 400
+authority = "autonomous"
+validation = "lsp-retained"
+packet = "plan_v3/tasks/HARDEN-006.md"
+checkpoint = "plan_v3/checkpoints/HARDEN-006.md"
+depends_on = ["HARDEN-005"]
+context = [
+    "plan_v3/ARCHITECTURE.md",
+    "plan_v3/CODE_GUIDE.md",
+    "plan_v3/EDITOR_SUPPORT.md",
+]
+owner_gates = []
+
+[[tasks]]
+id = "HARDEN-007"
+title = "Adversarial validation and fuzzing"
+status = "ready"
+priority = 300
+authority = "autonomous"
+validation = "compiler"
+packet = "plan_v3/tasks/HARDEN-007.md"
+checkpoint = "plan_v3/checkpoints/HARDEN-007.md"
+depends_on = ["HARDEN-006"]
+context = [
+    "docs/testing.md",
+    "plan_v3/CODE_GUIDE.md",
+]
+owner_gates = []
+
+[[tasks]]
+id = "HARDEN-008"
+title = "Production-readiness audit"
+status = "ready"
+priority = 200
+authority = "autonomous"
+validation = "release-hardening"
+packet = "plan_v3/tasks/HARDEN-008.md"
+checkpoint = "plan_v3/checkpoints/HARDEN-008.md"
+depends_on = ["HARDEN-007"]
+context = [
+    "plan_v3/ARCHITECTURE.md",
+    "plan_v3/CODE_GUIDE.md",
+    "plan_v3/TYPE_REGISTRY.md",
+    "plan_v3/LIBRARIES.md",
+]
+owner_gates = []

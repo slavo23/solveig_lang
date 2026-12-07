@@ -7,5 +7,7 @@
 profile.json.gz
 bytecode.txt
 plan_v*
+!plan_v3/
+!plan_v3/**
 *.vsix
 examples/scratchpad

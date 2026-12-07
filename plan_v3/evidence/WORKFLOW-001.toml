@@ -1,0 +1,81 @@
+task = "WORKFLOW-001"
+profile = "workflow"
+workspace_fingerprint = "c8bb332f0400b08ad4cff85b8ebf5ba5c9cc949a"
+unix_timestamp = 1796309240
+passed = true
+
+[[commands]]
+program = "cargo"
+args = [
+    "test",
+    "-p",
+    "xtask",
+]
+duration_milliseconds = 40207
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "xtask",
+    "test",
+    "fast",
+]
+duration_milliseconds = 194417
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "xtask",
+    "test",
+    "all",
+]
+duration_milliseconds = 1419350
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "fmt",
+    "--all",
+    "--",
+    "--check",
+]
+duration_milliseconds = 4855
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "clippy",
+    "--workspace",
+    "--all-targets",
+    "--all-features",
+    "--",
+    "-D",
+    "warnings",
+]
+duration_milliseconds = 303006
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "git"
+args = [
+    "diff",
+    "--check",
+]
+duration_milliseconds = 1664
+passed = true
+
+[commands.environment]

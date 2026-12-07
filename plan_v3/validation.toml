@@ -1,0 +1,52 @@
+[profiles.workflow]
+description = "Repository workflow tooling and planning control-plane changes"
+commands = [
+    { program = "cargo", args = ["test", "-p", "xtask"] },
+    { program = "cargo", args = ["xtask", "test", "fast"] },
+    { program = "cargo", args = ["xtask", "test", "all"] },
+    { program = "cargo", args = ["fmt", "--all", "--", "--check"] },
+    { program = "cargo", args = ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"] },
+    { program = "git", args = ["diff", "--check"] },
+]
+
+[profiles.compiler]
+description = "Compiler, formatter, and non-runtime language changes"
+commands = [
+    { program = "cargo", args = ["xtask", "test", "fast"] },
+    { program = "cargo", args = ["xtask", "test", "all"] },
+    { program = "cargo", args = ["fmt", "--all", "--", "--check"] },
+    { program = "cargo", args = ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"] },
+    { program = "git", args = ["diff", "--check"] },
+]
+
+[profiles.vm-runtime]
+description = "VM, heap, lowering, scheduler, or host-runtime behavior"
+commands = [
+    { program = "cargo", args = ["test", "-p", "solveig-vm"] },
+    { program = "cargo", args = ["test", "-p", "solveig-vm"], environment = { SOLVEIG_GC_STRESS = "1" } },
+    { program = "cargo", args = ["xtask", "test", "all"] },
+    { program = "cargo", args = ["fmt", "--all", "--", "--check"] },
+    { program = "cargo", args = ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"] },
+    { program = "git", args = ["diff", "--check"] },
+]
+
+[profiles.lsp-retained]
+description = "IDE/LSP retained state, compilation snapshots, or cancellation"
+commands = [
+    { program = "cargo", args = ["xtask", "test", "ide"] },
+    { program = "cargo", args = ["test", "-p", "solveig-lsp", "--features", "ide-tests", "repeated_document_edits_keep_retained_lsp_state_bounded_stress", "--", "--ignored"] },
+    { program = "cargo", args = ["xtask", "test", "all"] },
+    { program = "cargo", args = ["fmt", "--all", "--", "--check"] },
+    { program = "cargo", args = ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"] },
+    { program = "git", args = ["diff", "--check"] },
+]
+
+[profiles.release-hardening]
+description = "Final cross-layer production-readiness gate"
+commands = [
+    { program = "cargo", args = ["xtask", "test", "all"] },
+    { program = "cargo", args = ["xtask", "test", "stress"] },
+    { program = "cargo", args = ["fmt", "--all", "--", "--check"] },
+    { program = "cargo", args = ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"] },
+    { program = "git", args = ["diff", "--check"] },
+]
