@@ -261,8 +261,9 @@ distinct synchronous outcome. `catchError` and `catchDefect` ignore it;
 that newer outcome replaces the exit request.
 
 Only an exit escaping `main` terminates the program. The scheduler interrupts
-each live sibling once, lets its installed cleanup finish, flushes worker-owned
-handles during runtime shutdown, and returns the requested status to the host.
+each live sibling once, lets its installed cleanup finish, flushes idle
+worker-owned handles during runtime shutdown, and returns the requested status
+to the host.
 An exit escaping a spawned thread retires that thread without changing the
 main program's status.
 

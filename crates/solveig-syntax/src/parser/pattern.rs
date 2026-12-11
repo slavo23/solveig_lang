@@ -3,17 +3,23 @@
 use super::*;
 
 impl Parser<'_> {
+    pub(super) fn parse_pattern_argument(&mut self) -> Result<(), ParseError> {
+        self.nested(|parser| parser.parse_pattern_arg())
+    }
+
     pub(super) fn parse_pattern(&mut self) -> Result<(), ParseError> {
-        self.node(SyntaxKind::Pattern, |parser| {
-            parser.parse_pattern_head()?;
-            if parser.starts_backticked_constructor_name() {
-                parser.parse_backticked_constructor_name()?;
-                parser.parse_pattern()?;
-            } else if parser.at(&Token::Cons) {
-                parser.advance();
-                parser.parse_pattern()?;
-            }
-            Ok(())
+        self.nested(|parser| {
+            parser.node(SyntaxKind::Pattern, |parser| {
+                parser.parse_pattern_head()?;
+                if parser.starts_backticked_constructor_name() {
+                    parser.parse_backticked_constructor_name()?;
+                    parser.parse_pattern()?;
+                } else if parser.at(&Token::Cons) {
+                    parser.advance();
+                    parser.parse_pattern()?;
+                }
+                Ok(())
+            })
         })
     }
 

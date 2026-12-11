@@ -1,10 +1,12 @@
 # Input and output
 
 Solveig's `Task a` is `IO IOError a`: an inert description that the runtime
-performs when it runs `main`. Blocking file and standard-input operations run
-on the bounded IO worker pool, so a blocked handle does not block lightweight
-threads or the scheduler. Open files are distributed across that pool and all
-operations for one handle stay FIFO.
+performs when it runs `main`. Blocking host operations never run on the
+lightweight-thread scheduler. Standard input has its own owned worker, standard
+output and error have independent workers, and file operations use a finite
+general pool. A blocked input therefore cannot prevent output or keep a
+completed program alive. Open files are distributed across the general pool,
+and all operations for one handle stay FIFO.
 
 Host-facing APIs live in explicit standard-library modules rather than the
 implicit Prelude. Import only the capabilities a module uses:
@@ -162,8 +164,11 @@ Changing buffering first flushes pending writes and preserves the logical read
 position. A failure retains operation `hSetBuffering`. Terminal `stdout` and
 `stderr` default to line
 buffering; redirected/captured streams and files default to block buffering.
-`stdin` is line-oriented. The embedding API supplies `BufRead`/`Write` streams,
-so host-side buffering below Solveig may add another layer.
+`stdin` is line-oriented. The embedding API transfers owned `BufRead`/`Write`
+streams to the VM, so host-side buffering below Solveig may add another layer.
+Ownership is also a shutdown guarantee: if a host read or write does not return
+after its Solveig thread is cancelled, the runtime can abandon that host worker
+without retaining borrowed caller memory.
 
 The standard-handle conveniences are handle-based:
 
@@ -363,7 +368,7 @@ retained as `SecureRandomIOError IOError`.
 
 This effect is intentionally unrelated to `StdGen`: it has no seed, returns no
 generator state, is not deterministic under captured or virtual-time execution,
-and cannot reproduce a test sequence. It runs on the existing bounded IO worker
+and cannot reproduce a test sequence. It runs on the finite owned IO worker
 pool because the operating-system source may block during early system startup.
 Interrupting the Solveig action stops waiting for its result; an operating-system
 entropy call already in progress remains worker-owned until the host returns.
@@ -452,9 +457,12 @@ path; other metadata failures remain typed errors. `getFileSize` reports bytes.
 `getModificationTime` returns `SystemTime`; use
 `systemTimeNanoseconds` only at an explicit numeric boundary.
 
-Potentially blocking metadata, directory, and mutation calls use the bounded
-IO worker pool. Every failure uses the constructor named for the attempted
-operation and retains its path(s) plus the platform error message.
+Potentially blocking metadata, directory, and mutation calls use the finite
+owned IO worker pool. Host filesystem calls are not assumed to be cancellable:
+cancelled Solveig requests discard any late result, and shutdown may safely
+leave an owned worker to finish outside the runtime. Every failure uses the
+constructor named for the attempted operation and retains its path(s) plus the
+platform error message.
 
 ## Child processes
 
@@ -559,7 +567,7 @@ prevents either `ProcessHandle` or its streams from escaping. Apply `timeout`
 to the complete `withProcess` action when the whole interactive session needs
 a deadline.
 
-Strict process execution uses the bounded blocking pool. Each active capture drains
+Strict process execution uses a dedicated scoped process worker. Each active capture drains
 stdout and stderr concurrently so one full pipe cannot deadlock the other, and
 allocates packed language bytes only after the scheduler wakes the caller.
 Interrupting the calling Solveig thread signals the owning worker, which
@@ -592,11 +600,14 @@ installed cleanup before returning the status to the host CLI. An exit from a
 spawned thread ends only that thread; call `exitWith` from `main` to terminate
 the program. `exitSuccess` requests zero and `exitFailure` requests one.
 
-When shutdown completes, all worker-owned output handles—including open file
-handles and the standard output streams—are flushed before library execution
-returns or the CLI exits. Shutdown flush errors cannot replace an exit already
-in progress. Active child-process capture is cancelled, terminated, and reaped
-as part of that worker shutdown.
+When shutdown completes, every idle worker flushes its output handles—including
+open file handles and the standard output streams—before library execution
+returns or the CLI exits. A worker still inside an uncancellable host operation
+is safely isolated instead; use `withFile`, `hClose`, and `hFlush` when an
+application needs an observed write rather than best-effort runtime cleanup.
+Shutdown flush errors cannot replace an exit already in progress. Active
+child-process capture is cancelled, terminated, and reaped as part of its
+scoped worker shutdown.
 
 The `Int` is narrowed to the host's 32-bit process status, whose final
 interpretation is operating-system dependent. Values from 0 through 255 are

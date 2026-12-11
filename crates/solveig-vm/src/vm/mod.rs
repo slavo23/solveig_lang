@@ -1,7 +1,9 @@
 //! Stack virtual machine state and execution entry points.
 //! Child modules own call handling, dispatch, garbage collection, and IO actions.
 
-use crate::bytecode::{BytecodeProgram, Instr, lower_to_bytecode};
+use crate::bytecode::{
+    BytecodeError, BytecodeProgram, Instr, VerifiedBytecodeProgram, lower_to_bytecode,
+};
 use crate::display::DisplayValue;
 use crate::heap::{ChanId, Heap, HeapObject};
 use crate::random::RandomSeeder;
@@ -16,7 +18,7 @@ use std::io::IsTerminal;
 use std::io::{BufRead, Cursor, Write};
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::mpsc;
 use std::thread;
 
 mod call;
@@ -25,6 +27,7 @@ mod dispatch;
 mod gc;
 mod http;
 mod interruption;
+mod invoke;
 mod io;
 mod io_os;
 mod io_resume;
@@ -47,6 +50,37 @@ use timer::TimerQueue;
 const DEFAULT_REDUCTIONS: u32 = 4_096;
 const DEFAULT_STACK_LIMIT: usize = 16_777_216;
 const DEFAULT_HEAP_LIMIT: usize = 4_194_304;
+
+struct CapturedStream(mpsc::Sender<Vec<u8>>);
+
+struct OwnedHostStreams {
+    stdin: Box<dyn BufRead + Send>,
+    stdout: Box<dyn Write + Send>,
+    stderr: Box<dyn Write + Send>,
+    terminal_outputs: (bool, bool),
+}
+
+fn captured_stream() -> (CapturedStream, mpsc::Receiver<Vec<u8>>) {
+    let (sender, receiver) = mpsc::channel();
+    (CapturedStream(sender), receiver)
+}
+
+fn captured_bytes(receiver: &mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+    receiver.try_iter().flatten().collect()
+}
+
+impl Write for CapturedStream {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .send(bytes.to_vec())
+            .map_err(|_disconnected| std::io::Error::other("captured output was disconnected"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 /// Identifies one process in a runtime's process arena.
 pub type ProcessId = Idx<Process>;
 
@@ -81,7 +115,7 @@ pub struct ProcessFrame {
 
 /// Shared state that outlives every individual interpreter step.
 pub struct Runtime {
-    program: BytecodeProgram,
+    program: VerifiedBytecodeProgram,
     instructions: Vec<Vec<Instr>>,
     heap: Heap,
     globals: Vec<GlobalSlot>,
@@ -352,7 +386,7 @@ impl Process {
 }
 
 impl Runtime {
-    fn new(program: BytecodeProgram) -> Self {
+    fn new(program: VerifiedBytecodeProgram) -> Self {
         Self::new_with_heap_and_reduction_budget(
             program,
             Heap::default(),
@@ -363,12 +397,17 @@ impl Runtime {
     }
 
     #[cfg(test)]
+    fn new_for_test(program: BytecodeProgram) -> Self {
+        Self::new(verified_test_program(program))
+    }
+
+    #[cfg(test)]
     fn new_with_io(program: BytecodeProgram, io: IoSubsystem) -> Self {
-        Self::new_with_io_and_timers(program, io, TimerQueue::real_time())
+        Self::new_with_io_and_timers(verified_test_program(program), io, TimerQueue::real_time())
     }
 
     fn new_with_io_and_timers(
-        program: BytecodeProgram,
+        program: VerifiedBytecodeProgram,
         io: IoSubsystem,
         timers: TimerQueue,
     ) -> Self {
@@ -382,7 +421,7 @@ impl Runtime {
     }
 
     fn new_with_heap_and_reduction_budget(
-        program: BytecodeProgram,
+        program: VerifiedBytecodeProgram,
         heap: Heap,
         reduction_budget: u32,
         io: IoSubsystem,
@@ -390,6 +429,7 @@ impl Runtime {
     ) -> Self {
         let random_seeder = RandomSeeder::from_seed(timers.system_nanos());
         let max_tag = program
+            .as_program()
             .constructor_arities
             .iter()
             .map(|info| info.tag as usize)
@@ -397,6 +437,7 @@ impl Runtime {
             .unwrap_or(0);
 
         let globals = program
+            .as_program()
             .globals
             .iter()
             .map(|global| GlobalSlot::Thunk {
@@ -404,6 +445,7 @@ impl Runtime {
             })
             .collect();
         let instructions = program
+            .as_program()
             .chunks
             .iter()
             .map(|chunk| {
@@ -417,7 +459,7 @@ impl Runtime {
                     .collect()
             })
             .collect();
-        let evaluated_globals = vec![Value::Unit; program.globals.len()];
+        let evaluated_globals = vec![Value::Unit; program.as_program().globals.len()];
         let mut runtime = Self {
             program,
             instructions,
@@ -452,7 +494,7 @@ impl Runtime {
         let mut heap = Heap::default();
         heap.set_collection_limits_for_test(nursery_slot_count, next_major_at);
         Self::new_with_heap_and_reduction_budget(
-            program,
+            verified_test_program(program),
             heap,
             reduction_budget_from_env(),
             IoSubsystem::inactive(),
@@ -540,10 +582,11 @@ impl Runtime {
     }
 
     fn into_eval_result(self, root: Value, exit_status: ExitStatus) -> EvalResult {
+        let program = self.program.into_program();
         EvalResult {
             root,
             heap: self.heap,
-            constructor_arities: self.program.constructor_arities,
+            constructor_arities: program.constructor_arities,
             exit_status,
         }
     }
@@ -571,7 +614,7 @@ impl<'a> Interpreter<'a> {
         } = runtime;
         Self {
             process,
-            program,
+            program: program.as_program(),
             instructions,
             heap,
             globals,
@@ -696,6 +739,13 @@ fn runtime_limit_from_env(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+#[cfg(test)]
+fn verified_test_program(program: BytecodeProgram) -> VerifiedBytecodeProgram {
+    program
+        .into_verified()
+        .expect("VM test bytecode should satisfy the execution boundary")
+}
+
 pub struct EvalResult {
     root: Value,
     heap: Heap,
@@ -738,6 +788,22 @@ impl RuntimeError {
         Self {
             code: 2,
             message,
+            defect: None,
+        }
+    }
+
+    fn invalid_bytecode(error: &BytecodeError) -> Self {
+        Self {
+            code: 5,
+            message: error.to_string(),
+            defect: None,
+        }
+    }
+
+    pub(crate) fn invalid_bytecode_value(message: impl Into<String>) -> Self {
+        Self {
+            code: 5,
+            message: format!("invalid bytecode: {}", message.into()),
             defect: None,
         }
     }
@@ -802,6 +868,9 @@ impl Machine {
     }
 
     fn exec_owned(program: BytecodeProgram, entry_name: &str) -> Result<EvalResult, RuntimeError> {
+        let program = program
+            .into_verified()
+            .map_err(|error| RuntimeError::invalid_bytecode(&error))?;
         let Some(entry) = program.global_index_by_name(entry_name) else {
             return Err(RuntimeError {
                 code: 0,
@@ -845,18 +914,23 @@ impl Machine {
         args: &[String],
         cwd: &Path,
     ) -> Result<IoEvalResult, RuntimeError> {
-        let mut input = Cursor::new(stdin.as_bytes());
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
+        let input = Cursor::new(stdin.as_bytes().to_vec());
+        let (stdout, stdout_rx) = captured_stream();
+        let (stderr, stderr_rx) = captured_stream();
         let result = Self::exec_owned_io_with_streams(
             program,
             entry_name,
-            &mut input,
-            &mut stdout,
-            &mut stderr,
+            OwnedHostStreams {
+                stdin: Box::new(input),
+                stdout: Box::new(stdout),
+                stderr: Box::new(stderr),
+                terminal_outputs: (false, false),
+            },
             (args, cwd),
             TimerQueue::virtual_time(),
         )?;
+        let stdout = captured_bytes(&stdout_rx);
+        let stderr = captured_bytes(&stderr_rx);
         let stdout = String::from_utf8(stdout).map_err(|err| {
             RuntimeError::builtin(format!("captured IO output was not valid UTF-8: {err}"))
         })?;
@@ -876,19 +950,25 @@ impl Machine {
     pub fn exec_io_with_streams(
         program: &CCProgram,
         entry_name: &str,
-        stdin: &mut (dyn BufRead + Send),
-        stdout: &mut (dyn Write + Send),
+        stdin: Box<dyn BufRead + Send>,
+        stdout: Box<dyn Write + Send>,
         args: &[String],
         cwd: &Path,
     ) -> Result<EvalResult, RuntimeError> {
         let bytecode = lower_to_bytecode(program);
-        let mut stderr = std::io::stderr();
+        let stderr = Box::new(std::io::stderr());
         Self::exec_owned_io_with_streams(
             bytecode,
             entry_name,
-            stdin,
-            stdout,
-            &mut stderr,
+            OwnedHostStreams {
+                stdin,
+                stdout,
+                stderr,
+                terminal_outputs: (
+                    std::io::stdout().is_terminal(),
+                    std::io::stderr().is_terminal(),
+                ),
+            },
             (args, cwd),
             timer_queue_from_env(),
         )
@@ -897,18 +977,24 @@ impl Machine {
     pub fn exec_compiled_io_with_streams(
         program: &BytecodeProgram,
         entry_name: &str,
-        stdin: &mut (dyn BufRead + Send),
-        stdout: &mut (dyn Write + Send),
+        stdin: Box<dyn BufRead + Send>,
+        stdout: Box<dyn Write + Send>,
         args: &[String],
         cwd: &Path,
     ) -> Result<EvalResult, RuntimeError> {
-        let mut stderr = std::io::stderr();
+        let stderr = Box::new(std::io::stderr());
         Self::exec_owned_io_with_streams(
             program.clone(),
             entry_name,
-            stdin,
-            stdout,
-            &mut stderr,
+            OwnedHostStreams {
+                stdin,
+                stdout,
+                stderr,
+                terminal_outputs: (
+                    std::io::stdout().is_terminal(),
+                    std::io::stderr().is_terminal(),
+                ),
+            },
             (args, cwd),
             timer_queue_from_env(),
         )
@@ -917,12 +1003,13 @@ impl Machine {
     fn exec_owned_io_with_streams(
         program: BytecodeProgram,
         entry_name: &str,
-        stdin: &mut (dyn BufRead + Send),
-        stdout: &mut (dyn Write + Send),
-        stderr: &mut (dyn Write + Send),
+        streams: OwnedHostStreams,
         io_context: (&[String], &Path),
         timers: TimerQueue,
     ) -> Result<EvalResult, RuntimeError> {
+        let program = program
+            .into_verified()
+            .map_err(|error| RuntimeError::invalid_bytecode(&error))?;
         let Some(entry) = program.global_index_by_name(entry_name) else {
             return Err(RuntimeError {
                 code: 0,
@@ -931,21 +1018,21 @@ impl Machine {
             });
         };
 
-        let stdin = Mutex::new(stdin);
-        let stdout = Mutex::new(stdout);
-        let stderr = Mutex::new(stderr);
-        let terminal_outputs = (
-            std::io::stdout().is_terminal(),
-            std::io::stderr().is_terminal(),
-        );
         let (args, cwd) = io_context;
         thread::scope(|scope| {
-            let io =
-                IoSubsystem::start(scope, &stdin, &stdout, &stderr, terminal_outputs, args, cwd)?;
+            let io = IoSubsystem::start(
+                scope,
+                streams.stdin,
+                streams.stdout,
+                streams.stderr,
+                streams.terminal_outputs,
+                args,
+                cwd,
+            )?;
             let mut runtime = Runtime::new_with_io_and_timers(program, io, timers);
             let (id, outcome) = evaluate_entry(&mut runtime, entry);
             let action = outcome_value(outcome)?;
-            let (root, exit_status) = scheduler::schedule_io(&mut runtime, id, action, &stderr)?;
+            let (root, exit_status) = scheduler::schedule_io(&mut runtime, id, action)?;
 
             Ok(runtime.into_eval_result(root, exit_status))
         })

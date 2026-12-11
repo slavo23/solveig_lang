@@ -6,6 +6,7 @@
 use solveig_base::{PositionEncoding, SourcePosition};
 use solveig_driver::Compilation;
 use solveig_ide::{CompilationIdeExt, SourceCompletionItem, SourceCompletionItemKind};
+use solveig_syntax::parser::MAX_SYNTAX_NESTING;
 use std::fs;
 use std::path::Path;
 
@@ -401,4 +402,34 @@ fn completion_keeps_function_parameters_visible_at_the_typed_prefix_end() {
     );
 
     assert_item(&items, "x1", SourceCompletionItemKind::Variable);
+}
+
+#[test]
+fn ide_queries_survive_adversarial_syntax_nesting() {
+    let root = temp_root("adversarial_nesting");
+    let source_path = root.join("main.sv");
+    let source = format!("main = {}1{}\n", "(".repeat(20_000), ")".repeat(20_000));
+    write_source(&source_path, &source);
+    let mut compilation = Compilation::for_source_file(&source_path);
+    let reports_nesting = compilation
+        .check(false)
+        .expect("adversarial source should return a check result")
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| {
+            diagnostic.code == "PAR0001"
+                && diagnostic.labels.iter().any(|label| {
+                    label.message
+                        == format!(
+                            "syntax nesting exceeds the supported maximum of {MAX_SYNTAX_NESTING}"
+                        )
+                })
+        });
+
+    assert!(reports_nesting);
+    let _items = compilation.completion_items_at_position(
+        &source_path,
+        SourcePosition::new(0, 0),
+        PositionEncoding::Utf8,
+    );
 }

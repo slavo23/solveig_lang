@@ -42,17 +42,19 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_type(&mut self) -> Result<(), ParseError> {
-        self.node(SyntaxKind::Type, |parser| {
-            if parser.at(&Token::Forall) {
-                parser.advance();
-                while matches!(parser.current_kind(), Token::Ident) {
-                    parser.expect_ident_span()?;
+        self.nested(|parser| {
+            parser.node(SyntaxKind::Type, |parser| {
+                if parser.at(&Token::Forall) {
+                    parser.advance();
+                    while matches!(parser.current_kind(), Token::Ident) {
+                        parser.expect_ident_span()?;
+                    }
+                    parser.expect(&Token::Dot)?;
+                    return parser.parse_type();
                 }
-                parser.expect(&Token::Dot)?;
-                return parser.parse_type();
-            }
 
-            parser.parse_qualified_type()
+                parser.parse_qualified_type()
+            })
         })
     }
 

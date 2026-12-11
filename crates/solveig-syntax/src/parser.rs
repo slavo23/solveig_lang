@@ -10,6 +10,9 @@ use crate::lexer::{LexError, PosToken, Token};
 use crate::syntax::{Event, SyntaxKind};
 
 pub const MAX_TUPLE_ARITY: usize = 8;
+/// Maximum mutually recursive expression, pattern, and type nesting accepted
+/// from source before the frontend returns a bounded parse diagnostic.
+pub const MAX_SYNTAX_NESTING: usize = 128;
 
 mod decl;
 mod expr;
@@ -103,6 +106,7 @@ struct Parser<'source> {
     events: Vec<Event>,
     diagnostics: Vec<Diagnostic>,
     pos: usize,
+    nesting_depth: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -121,6 +125,7 @@ impl<'source> Parser<'source> {
             events: Vec::new(),
             diagnostics: Vec::new(),
             pos: 0,
+            nesting_depth: 0,
         }
     }
 
@@ -162,6 +167,22 @@ impl<'source> Parser<'source> {
         let value = parse(self);
         self.finish_node();
         value
+    }
+
+    fn nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        if self.nesting_depth >= MAX_SYNTAX_NESTING {
+            return Err(self.error(format!(
+                "syntax nesting exceeds the supported maximum of {MAX_SYNTAX_NESTING}"
+            )));
+        }
+
+        self.nesting_depth += 1;
+        let result = parse(self);
+        self.nesting_depth -= 1;
+        result
     }
 
     fn significant_index_from(&self, start: usize, offset: usize) -> Option<usize> {

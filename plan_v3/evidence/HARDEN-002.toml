@@ -1,0 +1,69 @@
+task = "HARDEN-002"
+profile = "compiler"
+workspace_fingerprint = "b303303c00d7b3bf5c2f6b1a27772ad6641627d9"
+unix_timestamp = 1796813203
+passed = true
+
+[[commands]]
+program = "cargo"
+args = [
+    "xtask",
+    "test",
+    "fast",
+]
+duration_milliseconds = 158402
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "xtask",
+    "test",
+    "all",
+]
+duration_milliseconds = 399306
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "fmt",
+    "--all",
+    "--",
+    "--check",
+]
+duration_milliseconds = 2142
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "clippy",
+    "--workspace",
+    "--all-targets",
+    "--all-features",
+    "--",
+    "-D",
+    "warnings",
+]
+duration_milliseconds = 124037
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "git"
+args = [
+    "diff",
+    "--check",
+]
+duration_milliseconds = 231
+passed = true
+
+[commands.environment]

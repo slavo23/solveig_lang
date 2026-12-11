@@ -723,7 +723,7 @@ impl Heap {
         self.major_collections += 1;
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn is_live(&self, id: ObjId) -> bool {
         if self.is_nursery_id(id) {
             self.nursery

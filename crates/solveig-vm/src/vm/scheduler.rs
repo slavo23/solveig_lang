@@ -3,7 +3,6 @@
 use super::*;
 use crate::heap::IoAction;
 use std::collections::HashSet;
-use std::sync::Mutex;
 
 pub(super) fn run(runtime: &mut Runtime, process: &mut Process) -> StepOutcome {
     if process.reductions_left == 0 {
@@ -129,7 +128,6 @@ pub(super) fn schedule_io(
     runtime: &mut Runtime,
     main: ProcessId,
     action: Value,
-    stderr: &Mutex<&mut (dyn Write + Send)>,
 ) -> Result<(Value, ExitStatus), RuntimeError> {
     let main_process = &mut runtime.processes[main];
     main_process.io_current = Some(action);
@@ -147,20 +145,26 @@ pub(super) fn schedule_io(
             StepOutcome::Finished(value) => {
                 if let Some(error) = unhandled_io_error(runtime, value) {
                     if id == main {
+                        shutdown_siblings(runtime, main)?;
                         return Err(error);
                     }
-                    report_thread_failure(stderr, id.into_raw().into_u32(), &error)?;
+                    report_thread_failure(runtime, id.into_raw().into_u32(), &error)?;
                 } else if id == main {
+                    shutdown_siblings(runtime, main)?;
                     return Ok((value, ExitStatus::SUCCESS));
                 }
             }
             StepOutcome::Yielded | StepOutcome::Blocked => {}
-            StepOutcome::Failed(error) if id == main => return Err(error),
+            StepOutcome::Failed(error) if id == main => {
+                shutdown_siblings(runtime, main)?;
+                return Err(error);
+            }
             StepOutcome::Failed(error) => {
-                report_thread_failure(stderr, id.into_raw().into_u32(), &error)?;
+                report_thread_failure(runtime, id.into_raw().into_u32(), &error)?;
             }
             StepOutcome::Interrupted(_) => {
                 if id == main {
+                    shutdown_siblings(runtime, main)?;
                     return Err(RuntimeError::builtin(
                         "main thread was interrupted".to_string(),
                     ));
@@ -168,7 +172,7 @@ pub(super) fn schedule_io(
             }
             StepOutcome::Exited(status) => {
                 if id == main {
-                    shutdown_siblings(runtime, main, stderr)?;
+                    shutdown_siblings(runtime, main)?;
                     return Ok((Value::Unit, status));
                 }
             }
@@ -176,11 +180,7 @@ pub(super) fn schedule_io(
     }
 }
 
-fn shutdown_siblings(
-    runtime: &mut Runtime,
-    main: ProcessId,
-    stderr: &Mutex<&mut (dyn Write + Send)>,
-) -> Result<(), RuntimeError> {
+fn shutdown_siblings(runtime: &mut Runtime, main: ProcessId) -> Result<(), RuntimeError> {
     let mut interrupted = HashSet::new();
     loop {
         let live = runtime
@@ -214,11 +214,11 @@ fn shutdown_siblings(
         match outcome {
             StepOutcome::Finished(value) => {
                 if let Some(error) = unhandled_io_error(runtime, value) {
-                    report_thread_failure(stderr, id.into_raw().into_u32(), &error)?;
+                    report_thread_failure(runtime, id.into_raw().into_u32(), &error)?;
                 }
             }
             StepOutcome::Failed(error) => {
-                report_thread_failure(stderr, id.into_raw().into_u32(), &error)?;
+                report_thread_failure(runtime, id.into_raw().into_u32(), &error)?;
             }
             StepOutcome::Yielded
             | StepOutcome::Blocked
@@ -328,16 +328,9 @@ fn wake_io_process(
 }
 
 fn report_thread_failure(
-    stderr: &Mutex<&mut (dyn Write + Send)>,
+    runtime: &Runtime,
     thread_id: u32,
     error: &RuntimeError,
 ) -> Result<(), RuntimeError> {
-    let mut stderr = stderr
-        .lock()
-        .map_err(|_poisoned| RuntimeError::builtin("IO stderr lock was poisoned".to_string()))?;
-    writeln!(stderr, "thread {thread_id} failed: {error}")
-        .and_then(|()| stderr.flush())
-        .map_err(|write_error| {
-            RuntimeError::builtin(format!("IO stderr write failed: {write_error}"))
-        })
+    runtime.io.report_thread_failure(thread_id, error)
 }

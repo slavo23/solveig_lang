@@ -8,7 +8,7 @@ file operation, DNS request, or socket while other Solveig threads continue.
 Only one OS thread executes Solveig bytecode. Every green thread shares the VM
 heap and global table, but owns its own value stack, continuation stack,
 instruction state, reduction budget, and interruption state. Blocking host IO
-runs on a small worker pool, and one additional event-loop thread owns all TCP
+runs on finite owned workers, and one additional event-loop thread owns all TCP
 sockets. Those host threads exchange owned Rust data with the scheduler; they
 never evaluate Solveig code or access VM values. This is concurrency, not
 parallel execution of Solveig programs.
@@ -254,12 +254,15 @@ loopback requests in the real-network timeout.
 
 ## Blocking IO and TCP
 
-Terminal operations preserve submission order through one blocking worker.
-File and DNS requests are distributed across three other workers and may
+Standard input, standard output, and standard error use independent owned
+workers; operations on each stream remain FIFO. A read waiting for terminal
+input can therefore neither starve output nor keep a completed `main` alive.
+File and DNS requests are distributed across four general workers and may
 complete out of order. A blocked process holds a typed `RequestId`; a
 completion can wake only the process that still owns that request. Cancelling
-a blocking request leaves a tombstone until its worker finishes, so stale
-completion data cannot wake a different process.
+an ordinary blocking request leaves a tombstone until its worker finishes or
+the runtime is destroyed, so stale completion data cannot wake a different
+process.
 
 TCP and UDP do not consume those four workers. One `mio` event-loop thread owns
 every listener, byte stream, and datagram socket in a monotonic `SocketId` side
@@ -282,7 +285,7 @@ receiveDatagram : UdpSocket scope -> Int -> IO NetError Datagram
 datagrams : UdpSocket scope -> Int -> Stream scope NetError Datagram
 ```
 
-`resolveHost` performs blocking standard-library DNS on the worker pool and
+`resolveHost` performs blocking standard-library DNS on the owned worker pool and
 returns every distinct address in host order within each family, with IPv4
 first for portable loopback binding. `withTcpConnection` resolves a host and
 tries addresses in order. Listener and UDP bind helpers use IPv4 loopback;

@@ -7,13 +7,14 @@ use super::*;
 use crate::handle::{
     FIRST_FILE_HANDLE, FileMode, HandleFailure, HandleId, HandleOutput, HandleRequest, HandleTable,
 };
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Cursor, Read, Write};
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, mpsc};
+use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod blocking;
 mod request;
@@ -33,9 +34,24 @@ use streaming_process::StreamingProcess;
 
 use super::socket::{SocketRequest, SocketSubsystem};
 
-// Worker zero preserves terminal ordering; four general workers provide the
-// bounded host concurrency used by std.http and other blocking operations.
-const IO_WORKER_COUNT: usize = 5;
+// Standard streams have independent queues, four workers provide bounded
+// general host concurrency, and the final scoped worker owns strict processes.
+const INPUT_WORKER: usize = 0;
+const STDOUT_WORKER: usize = 1;
+const STDERR_WORKER: usize = 2;
+const GENERAL_WORKER_START: usize = 3;
+const GENERAL_WORKER_COUNT: usize = 4;
+const PROCESS_WORKER: usize = GENERAL_WORKER_START + GENERAL_WORKER_COUNT;
+const IO_WORKER_COUNT: usize = PROCESS_WORKER + 1;
+const DETACHED_WORKER_COUNT: usize = PROCESS_WORKER;
+const WORKER_SHUTDOWN_GRACE: Duration = Duration::from_millis(250);
+
+struct WorkerHost {
+    stdin: Box<dyn BufRead + Send>,
+    stdout: Box<dyn Write + Send>,
+    stderr: Box<dyn Write + Send>,
+    terminal_outputs: (bool, bool),
+}
 
 enum IoCancellation {
     StrictProcess(mpsc::Sender<ProcessSignal>),
@@ -45,6 +61,7 @@ enum IoCancellation {
 
 struct RequestSlot {
     owner: Option<RequestOwner>,
+    worker: Option<usize>,
     cancellation: Option<IoCancellation>,
     closing_process: Option<StreamingProcess>,
     closing_http_upload: Option<StreamingHttpUpload>,
@@ -66,6 +83,7 @@ pub(super) struct IoSubsystem {
     sockets: SocketSubsystem,
     completions: mpsc::Receiver<IoCompletion>,
     completion_tx: mpsc::Sender<IoCompletion>,
+    shutdowns: mpsc::Receiver<usize>,
     requests: Vec<RequestSlot>,
     streaming_processes: Vec<Option<StreamingProcess>>,
     streaming_http_uploads: Vec<Option<StreamingHttpUpload>>,
@@ -81,11 +99,13 @@ pub(super) struct IoSubsystem {
 impl IoSubsystem {
     pub(super) fn inactive() -> Self {
         let (completion_tx, completions) = mpsc::channel();
+        let (_shutdown_tx, shutdowns) = mpsc::channel();
         Self {
             workers: Vec::new(),
             sockets: SocketSubsystem::inactive(),
             completions,
             completion_tx,
+            shutdowns,
             requests: Vec::new(),
             streaming_processes: Vec::new(),
             streaming_http_uploads: (0..FIRST_FILE_HANDLE).map(|_| None).collect(),
@@ -101,9 +121,9 @@ impl IoSubsystem {
 
     pub(super) fn start<'scope>(
         scope: &'scope thread::Scope<'scope, '_>,
-        stdin: &'scope Mutex<&mut (dyn BufRead + Send)>,
-        stdout: &'scope Mutex<&mut (dyn Write + Send)>,
-        stderr: &'scope Mutex<&mut (dyn Write + Send)>,
+        stdin: Box<dyn BufRead + Send>,
+        stdout: Box<dyn Write + Send>,
+        stderr: Box<dyn Write + Send>,
         terminal_outputs: (bool, bool),
         args: &[String],
         cwd: &Path,
@@ -119,6 +139,10 @@ impl IoSubsystem {
             .unwrap_or("solveig")
             .to_string();
         let (completion_tx, completions) = mpsc::channel();
+        let (shutdown_tx, shutdowns) = mpsc::channel();
+        let mut stdin = Some(stdin);
+        let mut stdout = Some(stdout);
+        let mut stderr = Some(stderr);
         let sockets = SocketSubsystem::start(scope, completion_tx.clone()).map_err(|error| {
             RuntimeError::builtin(format!("failed to start socket event loop: {error}"))
         })?;
@@ -127,23 +151,46 @@ impl IoSubsystem {
         for worker_index in 0..IO_WORKER_COUNT {
             let (work_tx, work_rx) = mpsc::channel();
             let completion_tx = completion_tx.clone();
-            let handle = thread::Builder::new()
-                .name(format!("solveig-io-{worker_index}"))
-                .spawn_scoped(scope, move || {
-                    worker_loop(
-                        worker_index,
-                        &work_rx,
-                        &completion_tx,
-                        stdin,
-                        stdout,
-                        stderr,
-                        terminal_outputs,
-                    );
-                })
-                .map_err(|error| {
+            let shutdown_tx = shutdown_tx.clone();
+            let host = WorkerHost {
+                stdin: if worker_index == INPUT_WORKER {
+                    stdin
+                        .take()
+                        .unwrap_or_else(|| solveig_base::ice!("stdin acquired twice"))
+                } else {
+                    Box::new(Cursor::new(Vec::new()))
+                },
+                stdout: if worker_index == STDOUT_WORKER {
+                    stdout
+                        .take()
+                        .unwrap_or_else(|| solveig_base::ice!("stdout acquired twice"))
+                } else {
+                    Box::new(io::sink())
+                },
+                stderr: if worker_index == STDERR_WORKER {
+                    stderr
+                        .take()
+                        .unwrap_or_else(|| solveig_base::ice!("stderr acquired twice"))
+                } else {
+                    Box::new(io::sink())
+                },
+                terminal_outputs,
+            };
+            let worker = move || {
+                worker_loop(worker_index, &work_rx, &completion_tx, &shutdown_tx, host);
+            };
+            let builder = thread::Builder::new().name(format!("solveig-io-{worker_index}"));
+            if worker_index == PROCESS_WORKER {
+                let handle = builder.spawn_scoped(scope, worker).map_err(|error| {
                     RuntimeError::builtin(format!("failed to start IO worker: {error}"))
                 })?;
-            drop(handle);
+                drop(handle);
+            } else {
+                let handle = builder.spawn(worker).map_err(|error| {
+                    RuntimeError::builtin(format!("failed to start IO worker: {error}"))
+                })?;
+                drop(handle);
+            }
             workers.push(work_tx);
         }
         Ok(Self {
@@ -151,12 +198,13 @@ impl IoSubsystem {
             sockets,
             completions,
             completion_tx,
+            shutdowns,
             requests: Vec::new(),
             streaming_processes: Vec::new(),
             streaming_http_uploads: (0..FIRST_FILE_HANDLE).map(|_| None).collect(),
             free_requests: Vec::new(),
             next_worker: 0,
-            handle_workers: vec![Some(0), Some(1), Some(2)],
+            handle_workers: vec![Some(INPUT_WORKER), Some(STDOUT_WORKER), Some(STDERR_WORKER)],
             args: args.to_vec(),
             cwd,
             environment: std::env::vars_os()
@@ -181,11 +229,8 @@ impl IoSubsystem {
             ));
         }
         let worker_index = match &request {
-            // A single FIFO worker preserves the program-visible order of
-            // operations on the shared terminal streams. File and resolver
-            // requests can still run concurrently on the rest of the pool.
+            IoRequest::ReadLine => INPUT_WORKER,
             IoRequest::Print(_)
-            | IoRequest::ReadLine
             | IoRequest::Connect { .. }
             | IoRequest::StartTlsClient { .. }
             | IoRequest::Listen { .. }
@@ -198,7 +243,7 @@ impl IoSubsystem {
             | IoRequest::RecvDatagram { .. }
             | IoRequest::StartHttpUpload { .. }
             | IoRequest::ContinueHttpUpload { .. }
-            | IoRequest::CloseHttpUpload(_) => 0,
+            | IoRequest::CloseHttpUpload(_) => STDOUT_WORKER,
             IoRequest::Handle(request) => {
                 let handle = request.handle();
                 if self.streaming_http_upload(handle).is_ok() {
@@ -222,8 +267,6 @@ impl IoSubsystem {
             | IoRequest::WriteFile { .. }
             | IoRequest::WriteFileBytes { .. }
             | IoRequest::Filesystem(_)
-            | IoRequest::Process(_)
-            | IoRequest::StartProcess(_)
             | IoRequest::ReadProcessStdout { .. }
             | IoRequest::ReadProcessStderr { .. }
             | IoRequest::WriteProcessStdin { .. }
@@ -233,7 +276,8 @@ impl IoSubsystem {
             | IoRequest::CloseProcess(_)
             | IoRequest::SecureRandomBytes(_)
             | IoRequest::ResolveHost(_)
-            | IoRequest::Http(_) => 1 + self.next_worker % (self.workers.len().saturating_sub(1)),
+            | IoRequest::Http(_) => GENERAL_WORKER_START + self.next_worker % GENERAL_WORKER_COUNT,
+            IoRequest::Process(_) | IoRequest::StartProcess(_) => PROCESS_WORKER,
         };
         let id = if let Some(raw) = self.free_requests.pop() {
             let Some(slot) = self.requests.get_mut(raw as usize) else {
@@ -241,6 +285,9 @@ impl IoSubsystem {
             };
             if slot.owner.replace(RequestOwner::Process(process)).is_some() {
                 solveig_base::ice!("free IO request id was still in use");
+            }
+            if slot.worker.is_some() {
+                solveig_base::ice!("free IO request retained a worker association");
             }
             if slot.cancellation.is_some() {
                 solveig_base::ice!("free IO request retained process cancellation state");
@@ -258,6 +305,7 @@ impl IoSubsystem {
             })?;
             self.requests.push(RequestSlot {
                 owner: Some(RequestOwner::Process(process)),
+                worker: None,
                 cancellation: None,
                 closing_process: None,
                 closing_http_upload: None,
@@ -314,6 +362,7 @@ impl IoSubsystem {
                 let Some(slot) = self.requests.get_mut(id.0 as usize) else {
                     solveig_base::ice!("process request had no request-table slot");
                 };
+                slot.worker = Some(worker_index);
                 slot.cancellation = Some(IoCancellation::StrictProcess(signal_tx.clone()));
                 let Some(worker) = self.workers.get(worker_index) else {
                     solveig_base::ice!("IO request routing selected an absent worker");
@@ -334,6 +383,7 @@ impl IoSubsystem {
                 let Some(slot) = self.requests.get_mut(id.0 as usize) else {
                     solveig_base::ice!("process-start request had no request-table slot");
                 };
+                slot.worker = Some(worker_index);
                 slot.cancellation = Some(IoCancellation::StrictProcess(signal_tx));
                 let Some(worker) = self.workers.get(worker_index) else {
                     solveig_base::ice!("IO request routing selected an absent worker");
@@ -404,6 +454,10 @@ impl IoSubsystem {
                 Ok(())
             }
             request => {
+                let Some(slot) = self.requests.get_mut(id.0 as usize) else {
+                    solveig_base::ice!("worker request had no request-table slot");
+                };
+                slot.worker = Some(worker_index);
                 let Some(worker) = self.workers.get(worker_index) else {
                     solveig_base::ice!("IO request routing selected an absent worker");
                 };
@@ -420,6 +474,7 @@ impl IoSubsystem {
                 solveig_base::ice!("failed IO request vanished from the request table");
             };
             slot.owner = None;
+            slot.worker = None;
             slot.cancellation = None;
             if let Some(process) = slot.closing_process.take() {
                 process.shutdown_and_join();
@@ -541,7 +596,7 @@ impl IoSubsystem {
         path: PathBuf,
         mode: FileMode,
     ) -> Result<RequestId, RuntimeError> {
-        let worker = self.next_worker % self.workers.len();
+        let worker = GENERAL_WORKER_START + self.next_worker % GENERAL_WORKER_COUNT;
         let handle = self.reserve_handle(worker)?;
         self.issue(
             process,
@@ -554,7 +609,7 @@ impl IoSubsystem {
         process: ProcessId,
         request: HttpRequest,
     ) -> Result<RequestId, RuntimeError> {
-        let worker = 1 + self.next_worker % self.workers.len().saturating_sub(1);
+        let worker = GENERAL_WORKER_START + self.next_worker % GENERAL_WORKER_COUNT;
         let handle = self.reserve_handle(worker)?;
         self.issue(process, IoRequest::OpenHttp { handle, request })
     }
@@ -699,6 +754,25 @@ impl IoSubsystem {
             .any(|request| matches!(request.owner, Some(RequestOwner::Process(_))))
     }
 
+    pub(super) fn report_thread_failure(
+        &self,
+        thread_id: u32,
+        error: &RuntimeError,
+    ) -> Result<(), RuntimeError> {
+        let Some(worker) = self.workers.get(STDERR_WORKER) else {
+            return Err(RuntimeError::builtin(
+                "thread failure reported without an active stderr worker".to_string(),
+            ));
+        };
+        worker
+            .send(IoWork::ReportError(format!(
+                "thread {thread_id} failed: {error}\n"
+            )))
+            .map_err(|_disconnected| {
+                RuntimeError::builtin("stderr worker stopped unexpectedly".to_string())
+            })
+    }
+
     pub(super) fn args(&self) -> &[String] {
         &self.args
     }
@@ -754,6 +828,7 @@ impl IoSubsystem {
         let Some(owner) = slot.owner.take() else {
             solveig_base::ice!("IO request completed more than once");
         };
+        slot.worker = None;
         slot.cancellation = None;
         if let Some(process) = slot.closing_process.take() {
             process.join()?;
@@ -791,6 +866,13 @@ impl IoSubsystem {
 
 impl Drop for IoSubsystem {
     fn drop(&mut self) {
+        let abandoned_workers = self
+            .requests
+            .iter()
+            .filter(|slot| slot.owner.is_some())
+            .filter_map(|slot| slot.worker)
+            .filter(|worker| *worker < DETACHED_WORKER_COUNT)
+            .collect::<HashSet<_>>();
         for slot in &mut self.requests {
             if let Some(IoCancellation::StrictProcess(cancellation)) = slot.cancellation.take() {
                 drop(cancellation.send(ProcessSignal::Cancel));
@@ -807,6 +889,28 @@ impl Drop for IoSubsystem {
         }
         for upload in self.streaming_http_uploads.drain(..).flatten() {
             upload.shutdown_and_join();
+        }
+
+        for worker in &self.workers {
+            drop(worker.send(IoWork::Shutdown));
+        }
+
+        let mut stopping = (0..DETACHED_WORKER_COUNT)
+            .filter(|worker| !abandoned_workers.contains(worker))
+            .collect::<HashSet<_>>();
+        let deadline = Instant::now() + WORKER_SHUTDOWN_GRACE;
+        while !stopping.is_empty() {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            match self.shutdowns.recv_timeout(remaining) {
+                Ok(worker) => {
+                    stopping.remove(&worker);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
+                    break;
+                }
+            }
         }
     }
 }

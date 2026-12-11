@@ -81,15 +81,10 @@ fn validate(entry: &str, expected: &str, args: &[String]) {
 }
 
 fn run(compilation: &mut Compilation, entry: &str, args: &[String]) {
-    let mut stdin = Cursor::new(&[][..]);
-    let mut stdout = sink();
-    let result = compilation.run_project_with_streams(
-        entry,
-        CompileOptions::default(),
-        &mut stdin,
-        &mut stdout,
-        args,
-    );
+    let stdin = Box::new(Cursor::new(Vec::new()));
+    let stdout = Box::new(sink());
+    let result =
+        compilation.run_project_with_streams(entry, CompileOptions::default(), stdin, stdout, args);
     let _result = black_box(result);
 }
 

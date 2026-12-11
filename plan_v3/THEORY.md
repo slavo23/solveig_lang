@@ -153,6 +153,16 @@ at the implementing function, and do not invent algorithms.
   Continuations" (PLDI 1993) — only if the owner later revives ANF. Not
   required for Phases G–L.
 
+## Bytecode verification (HARDEN-001)
+- Kildall, "A Unified Approach to Global Program Optimization" (POPL 1973),
+  for the finite control-flow worklist and fixed-point discipline used by the
+  operand-stack verifier.
+- Java Virtual Machine Specification, Java SE 25, §4.10.2, "Verification by
+  Type Inference", especially consistent operand stacks at control-flow joins
+  and instruction preconditions. Solveig applies that structural discipline to
+  exact stack heights; its erased bytecode does not attempt JVM-style value-type
+  propagation, so dispatch checks dynamic value shapes.
+
 ## Concurrency (Phases I–J)
 - Peyton Jones, Gordon, Finne, "Concurrent Haskell" (POPL 1996). The
   `forkIO`/`MVar` design, and why one blocking primitive plus library code

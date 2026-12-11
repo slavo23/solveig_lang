@@ -1,4 +1,4 @@
-//! Bounded blocking-pool execution of owned host requests.
+//! Finite blocking-pool execution of owned, safely isolatable host requests.
 //! Each worker owns its file and HTTP handles and returns only plain Rust results.
 
 use super::*;
@@ -8,24 +8,42 @@ pub(super) fn worker_loop(
     worker_index: usize,
     work: &mpsc::Receiver<IoWork>,
     completions: &mpsc::Sender<IoCompletion>,
-    stdin: &Mutex<&mut (dyn BufRead + Send)>,
-    stdout: &Mutex<&mut (dyn Write + Send)>,
-    stderr: &Mutex<&mut (dyn Write + Send)>,
-    terminal_outputs: (bool, bool),
+    shutdowns: &mpsc::Sender<usize>,
+    mut host: WorkerHost,
 ) {
-    let mut handles = HandleTable::for_worker(worker_index, terminal_outputs);
+    let mut handles = HandleTable::for_worker(worker_index, host.terminal_outputs);
     let http_agent = super::http::agent();
     while let Ok(work) = work.recv() {
         let (id, result) = match work {
+            IoWork::Shutdown => break,
+            IoWork::ReportError(text) => {
+                let _ignored_error = host
+                    .stderr
+                    .write_all(text.as_bytes())
+                    .and_then(|()| host.stderr.flush());
+                continue;
+            }
             IoWork::CloseHttp(handle) => {
                 // Cancellation before acquisition was observed has no Solveig
                 // owner to run the bracket release. Drop its body on this worker.
-                let _cleanup = handles.perform(HandleRequest::Close(handle), stdin, stdout, stderr);
+                let _cleanup = handles.perform(
+                    HandleRequest::Close(handle),
+                    &mut *host.stdin,
+                    &mut *host.stdout,
+                    &mut *host.stderr,
+                );
                 continue;
             }
             IoWork::Request { id, request } => (
                 id,
-                perform_request(request, stdin, stdout, stderr, &mut handles, &http_agent),
+                perform_request(
+                    request,
+                    &mut *host.stdin,
+                    &mut *host.stdout,
+                    &mut *host.stderr,
+                    &mut handles,
+                    &http_agent,
+                ),
             ),
             IoWork::Process {
                 id,
@@ -50,14 +68,15 @@ pub(super) fn worker_loop(
             break;
         }
     }
-    handles.shutdown(stdout, stderr);
+    handles.shutdown(&mut *host.stdout, &mut *host.stderr);
+    let _ignored_disconnected_shutdown_receiver = shutdowns.send(worker_index);
 }
 
 fn perform_request(
     request: IoRequest,
-    stdin: &Mutex<&mut (dyn BufRead + Send)>,
-    stdout: &Mutex<&mut (dyn Write + Send)>,
-    stderr: &Mutex<&mut (dyn Write + Send)>,
+    stdin: &mut (dyn BufRead + Send),
+    stdout: &mut (dyn Write + Send),
+    stderr: &mut (dyn Write + Send),
     handles: &mut HandleTable,
     http_agent: &ureq::Agent,
 ) -> IoResult {
@@ -267,15 +286,7 @@ fn distinct_ip_spellings(addresses: &[SocketAddr]) -> Vec<String> {
     ipv4
 }
 
-fn write_stdout(stdout: &Mutex<&mut (dyn Write + Send)>, text: &str) -> IoResult {
-    let mut stdout = match stdout.lock() {
-        Ok(stdout) => stdout,
-        Err(_) => {
-            return IoResult::Failed(IoFailure::Print(io::Error::other(
-                "stdout lock was poisoned",
-            )));
-        }
-    };
+fn write_stdout(stdout: &mut (dyn Write + Send), text: &str) -> IoResult {
     match stdout
         .write_all(text.as_bytes())
         .and_then(|()| stdout.flush())
@@ -285,15 +296,7 @@ fn write_stdout(stdout: &Mutex<&mut (dyn Write + Send)>, text: &str) -> IoResult
     }
 }
 
-fn perform_read_line(stdin: &Mutex<&mut (dyn BufRead + Send)>) -> IoResult {
-    let mut stdin = match stdin.lock() {
-        Ok(stdin) => stdin,
-        Err(_) => {
-            return IoResult::Failed(IoFailure::ReadLine(io::Error::other(
-                "stdin lock was poisoned",
-            )));
-        }
-    };
+fn perform_read_line(stdin: &mut (dyn BufRead + Send)) -> IoResult {
     let mut line = String::new();
     match stdin.read_line(&mut line) {
         Ok(0) => IoResult::Text(String::new()),

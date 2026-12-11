@@ -16,9 +16,9 @@ not hang behind abandoned blocking host operations.
 
 ## Acceptance criteria
 
-- [ ] A child blocked in `readLine` cannot keep a completed main alive.
-- [ ] Cancelling input cannot poison subsequent terminal output.
-- [ ] Every IO request documents whether it is cancellable, bounded, or safely
+- [x] A child blocked in `readLine` cannot keep a completed main alive.
+- [x] Cancelling input cannot poison subsequent terminal output.
+- [x] Every IO request documents whether it is cancellable, bounded, or safely
       isolated.
-- [ ] Process and socket cleanup guarantees remain intact.
-- [ ] The `vm-runtime` profile passes.
+- [x] Process and socket cleanup guarantees remain intact.
+- [x] The `vm-runtime` profile passes.

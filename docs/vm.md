@@ -40,13 +40,24 @@ The instruction set has these groups:
 | Calls and returns | `CallN`, `CallKnown`, `TailCallN`, `TailCallKnown`, `Return` | Enter or reuse a frame according to eval/apply; `Return` resumes the top continuation. |
 | Branching and matching | `Jump`, `JumpIfFalse`, `Match`, `Trap` | Set the program counter, select a match-table arm and bind its slots, or produce `RuntimeError`. |
 
-Bytecode is trusted compiler output. Dispatch uses unchecked accesses only at
-sites where emission, jump patching, and frame sizing establish the bounds;
-the accompanying safety comments state those invariants. Source type and shape
-errors are rejected before this boundary, while dynamic faults such as division
-by zero become tagged defects transported through the dispatch result. A
-malformed emitted instruction is an internal compiler error, not a recoverable
-language error.
+`BytecodeProgram` is deliberately public, inspectable data: compiler snapshots
+and embedding tests may construct or mutate it. It is not, however, an
+execution capability. `BytecodeProgram::verify` checks program and chunk
+metadata, constant/global/constructor/chunk/builtin references, local slots,
+match tables and binders, control-flow targets, and operand-stack effects. Every
+`Machine::exec_compiled*` entry point repeats that verification before creating
+a runtime; the private runtime accepts only an internal
+`VerifiedBytecodeProgram` capability. Consequently a future execution path
+cannot accidentally treat raw public data as trusted code.
+
+Verification is structural. Solveig bytecode is type-erased, so it cannot prove
+that a value reached by a generic call is callable, that an arithmetic operand
+is an `Int`, or that a branch condition is a Boolean. Dispatch checks those
+shapes when it observes them. Structural verification failures and erased-value
+mismatches both return a controlled `RuntimeError` with code 5; compiler-emitted
+programs reaching either case indicate a compiler bug. Source-language faults
+such as division by zero remain tagged defects with their existing semantics.
+The interpreter contains no `unsafe` blocks or unchecked indexing.
 
 ## Runtime values
 
@@ -167,9 +178,11 @@ callback execution back into the IO loop.
 
 ## `Runtime`, `Process`, and interpreter ownership
 
-`Runtime` owns all state shared by green processes:
+`Runtime` owns all state shared by green processes. Its constructors are
+private and require the internal verified-bytecode capability, so the
+invariants below never rely on a caller remembering to validate raw data:
 
-- immutable bytecode and constructor/string metadata;
+- verified bytecode and constructor/string metadata;
 - the single heap and global thunk table;
 - initialized nullary-constructor and Boolean caches;
 - the process arena and FIFO run queue;
@@ -508,9 +521,9 @@ The scheduler transition for each `StepOutcome` is fixed:
 |---|---|
 | `Yielded` | Mark `Runnable` and append the process to the FIFO tail. |
 | `Blocked` | Retain the process as `Blocked(reason)` and leave it out of the run queue until the matching resource wakes it. |
-| `Finished(value)` | Retain the finished value as a GC root. Main completion returns it and ends scheduling; a non-main process remains finished and is otherwise ignored. |
-| `Failed(error)` | Fail any globals owned by the process and clear its resumable state. Main failure returns the error; non-main failure is written to stderr. |
-| `Interrupted` | Revert interrupted global evaluations, run installed cleanup while unwinding, clear resumable state, and retire the process without reporting cancellation as an error. |
+| `Finished(value)` | Retain the finished value as a GC root. Main interrupts and drains every live sibling before returning it; a non-main process remains finished and is otherwise ignored. |
+| `Failed(error)` | Fail any globals owned by the process and clear its resumable state. Main interrupts and drains every live sibling before returning the error; non-main failure is written to stderr. |
+| `Interrupted` | Revert interrupted global evaluations, run installed cleanup while unwinding, clear resumable state, and retire the process without reporting child cancellation as an error. Interrupted main first drains every live sibling, then reports its boundary error. |
 | `Exited(status)` | Revert owned global evaluations and unwind installed cleanup. A child is retired; main triggers sibling shutdown and returns the status to the host boundary. |
 
 `spawn : forall childError e. IO childError () -> IO e ThreadId` constructs an
@@ -522,16 +535,17 @@ language exposes no numeric operations or representation conversion for it.
 
 Program lifetime is owned by the main process:
 
-- When main finishes successfully, the scheduler returns its result and the
-  runtime is dropped. Any other runnable or blocked Solveig processes are
-  killed; their pending IO completions are not resumed. The scoped host worker
-  threads are joined before a library-backed execution call returns, so an
-  already-running host call is allowed to finish without touching VM state.
-- When main fails, that `RuntimeError` terminates the program.
+- When main finishes successfully, fails, is interrupted, or exits explicitly,
+  the scheduler interrupts every live sibling once and drains its installed
+  cleanup before returning the main outcome.
+- Cancelling an ordinary host request tombstones it. An owned worker that is
+  still inside an uncancellable host call may finish later, but it cannot touch
+  VM state, borrowed caller memory, or a new request owner.
 - When `exitWith` escapes main, the scheduler interrupts every live sibling
   once and drains its cleanup before returning the requested `ExitStatus`.
-  Runtime teardown then joins the IO workers and flushes every still-open
-  output handle. A child-thread exit retires only that child.
+  Runtime teardown then stops idle ordinary workers, joins the scoped process
+  and socket paths, and flushes idle output handles. A child-thread exit retires
+  only that child.
 - When a non-main process fails, the scheduler writes
   `thread <id> failed: <error>` to stderr, retires that process, and continues
   running the program. The failure does not propagate to main.
@@ -633,8 +647,8 @@ non-cryptographic; runtime locality prevents global mutation, not seed
 prediction.
 
 `secureRandomBytes` follows a separate host path. The primitive constructs an
-inert byte-count action, and the scheduler submits it to the existing bounded
-IO worker pool. The worker allocates the requested initialized buffer with a
+inert byte-count action, and the scheduler submits it to the finite owned IO
+worker pool. The worker allocates the requested initialized buffer with a
 fallible reservation and fills it through `getrandom`, which delegates to the
 operating system's preferred cryptographically secure source. The completion
 crosses back as ordinary owned bytes and is allocated only at the scheduler
@@ -668,13 +682,13 @@ their channel keys and parked sender values are roots rewritten by collection.
 ## Blocking IO workers
 
 Blocking host IO does not run on the scheduler thread. `Runtime` owns an
-`IoSubsystem` with four general scoped OS workers, one terminal-order worker,
-one readiness-driven socket thread,
-a typed request table, one host-handle side table distributed across those
-workers, and one multi-producer/single-consumer completion channel. Performing
-a handle operation, whole-file text/byte operation, `appendFile`, a
-potentially blocking filesystem operation, or captured child process follows
-this state transition:
+`IoSubsystem` with four finite general workers, separate owned standard-input,
+standard-output, and standard-error workers, one scoped strict-process worker,
+one readiness-driven socket thread, a typed request table, host-handle tables
+distributed across those workers, and one multi-producer/single-consumer
+completion channel. Performing a handle operation, whole-file text/byte
+operation, `appendFile`, a potentially blocking filesystem operation, or
+captured child process follows this state transition:
 
 1. The scheduler thread resolves every VM operand to owned Rust data and
    submits an `IoRequest` associated with the current `ProcessId`.
@@ -691,16 +705,32 @@ this state transition:
    stable `IOErrorKind`, operation, and message and an inert `Fail` action there; it
    does not enter the VM defect channel.
 
-If interruption cancels a blocked request, its request-table entry becomes a
-cancelled tombstone. A blocking worker completion eventually frees it; the
-socket loop instead removes the exact readiness registration and immediately
-acknowledges cancellation. A process request additionally signals its owning
-worker to terminate and reap the direct child before completing. Only a
-still-owned request can wake a process.
+Every host request has one explicit shutdown class:
 
-A live scoped child is registered in a separate runtime side table after a
-bounded worker performs spawn and pipe setup. One manager thread retains sole
-child ownership. Independent stdin/stdout/stderr threads receive typed commands
+| Request family | Shutdown class |
+| --- | --- |
+| `ReadLine` and reads or EOF queries on `stdin` | Safely isolated on the owned input worker; cancellation discards completion and never waits for the host read. |
+| `Print` and writes, flushes, buffering changes, or close on `stdout`/`stderr` | Safely isolated on the matching ordered output worker; an idle worker flushes during shutdown. |
+| Whole-file and file-handle IO; filesystem metadata, directory, mutation, and atomic replacement | Safely isolated on the finite owned general pool with per-handle affinity; host filesystem calls are not assumed cancellable. |
+| Host entropy and system DNS | Safely isolated on the general pool; neither host facility is assumed cancellable. |
+| Strict and handle-based HTTP | Positive whole-request deadline plus general-worker isolation if the host returns late. |
+| Strict process capture and process start | Explicit cancellation on the scoped process worker; any direct child is terminated and reaped before join. |
+| Scoped process pipe operations, wait, terminate, and close | Explicit manager and pipe-command cancellation; close joins every resource thread and reaps the direct child. |
+| TCP, UDP, and TLS | Readiness registration cancellation; subsystem shutdown closes resources and joins the event loop. |
+| Streaming HTTP upload and body demand | Explicit resource cancellation plus the HTTP deadline; close joins the owner thread. |
+| Arguments, environment, program name, and logical-cwd queries | Scheduler-local and immediate; canonicalizing a new cwd is the isolated filesystem step. |
+
+If interruption cancels a blocked request, its request-table entry becomes a
+cancelled tombstone. A late ordinary-worker completion frees it while the
+runtime remains alive; runtime destruction can instead discard the complete
+owned request table. The socket loop removes the exact readiness registration
+and immediately acknowledges cancellation. A process request additionally
+signals its scoped worker to terminate and reap the direct child before that
+worker joins. Only a still-owned request can wake a process.
+
+A live scoped child is registered in a separate runtime side table after the
+scoped process worker performs spawn and pipe setup. One manager thread retains
+sole child ownership. Independent stdin/stdout/stderr threads receive typed commands
 containing the existing `RequestId`: captured output performs exactly one
 bounded read per stream pull, streamed stdin completes each request only after
 `write_all` and flush, and discarded output drains eagerly. Thus stdout and
@@ -723,15 +753,15 @@ Completed request-table slots are reused only after their completion has been
 consumed, so a `RequestId` identifies at most one outstanding operation. The
 table contains the process association rather than encoding it in the id.
 
-Terminal reads and writes share worker zero and therefore retain submission
-order on the caller-provided streams. File, filesystem-metadata, directory,
-and DNS requests are distributed round-robin across the other three workers
-and may finish in a different order; each completion wakes only its requesting
+Standard input, standard output, and standard error use independent FIFO
+workers. File, filesystem-metadata, directory, entropy, DNS, and strict HTTP
+requests are distributed round-robin across four general workers and may
+finish in a different order; each completion wakes only its requesting
 process. DNS produces an owned list of distinct address strings, with IPv4
-before IPv6, before `std.net` submits one resolved address to the socket thread. Stream
-references are borrowed by scoped workers and protected by `Mutex` because
-multiple worker threads exist, but the mutex does not protect compiler or VM
-heap state.
+before IPv6, before `std.net` submits one resolved address to the socket thread.
+The embedding boundary transfers `Send + 'static` stream ownership. Each
+standard stream moves to exactly one worker; no stream owner contains compiler
+or VM heap state.
 
 The subsystem snapshots a UTF-8 environment and canonical project-root cwd at
 startup. Both remain runtime-local mutable state on the scheduler thread.
@@ -752,11 +782,14 @@ the language request and signals
 the worker to terminate and reap the child before posting the discarded
 completion.
 
-Dropping the IO subsystem first signals every active child-process request,
-then closes every worker queue. Each worker terminates and reaps its active
-child and flushes all open output handles before its scoped host thread joins;
-this also happens when its completion receiver has already closed during
-program exit.
+Dropping the IO subsystem first signals every active child-process request and
+joins every live scoped child or upload resource, then asks each worker to
+stop. Idle ordinary workers flush their open output handles and acknowledge
+shutdown within one shared grace period. A worker still inside an
+uncancellable terminal, filesystem, resolver, entropy, or HTTP host call owns
+everything it can retain and is safely detached. The strict-process worker
+remains scoped: it observes cancellation, terminates and reaps its direct child,
+then joins even when its completion receiver has already closed.
 
 TCP and UDP resources live only in the socket thread's monotonic side table
 keyed by `SocketId`. A package-internal Solveig `Socket` value is the typed id,
@@ -875,8 +908,9 @@ owner decision.
   before making the process runnable.
 - An empty run queue waits only when an outstanding external completion can
   make progress. Otherwise the runtime reports deadlock instead of spinning.
-- Main completion terminates program scheduling. Non-main failure is reported
-  to stderr and does not fail main. Main failure terminates with its error.
+- Every terminal main outcome interrupts and drains live siblings before
+  terminating program scheduling. Non-main failure is reported to stderr and
+  does not fail main.
 - Host workers return owned plain Rust data only. All `Value` construction,
   heap allocation, wakeup, and process-state mutation occur on the scheduler
   thread.

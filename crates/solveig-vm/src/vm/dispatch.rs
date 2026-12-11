@@ -167,17 +167,18 @@ impl Interpreter<'_> {
     }
 
     pub(super) fn dispatch(&mut self, program: &BytecodeProgram) -> Result<Value, StepOutcome> {
-        let (mut code, mut code_len) = self.instruction_window();
         loop {
             if let Some(error) = self.resource_defect() {
                 return Err(error.into());
             }
-            debug_assert!(self.pc < code_len, "bytecode PC escaped its chunk");
-            // SAFETY: The bytecode emitter and jump patching only produce PCs
-            // inside the current chunk; the debug assertion checks this invariant.
-            let instruction = unsafe { code.add(self.pc) };
-            // SAFETY: `instruction` was derived from the in-bounds PC above.
-            let instr = unsafe { *instruction };
+            let Some(instr) = self
+                .instructions
+                .get(self.chunk)
+                .and_then(|code| code.get(self.pc))
+                .copied()
+            else {
+                solveig_base::ice!("verified bytecode PC escaped its chunk");
+            };
             self.pc += 1;
 
             match instr {
@@ -245,7 +246,6 @@ impl Interpreter<'_> {
                         GlobalEval::Entered => {}
                         GlobalEval::Blocked => return Err(StepOutcome::Blocked),
                     }
-                    (code, code_len) = self.instruction_window();
                 }
                 Instr::LoadGlobalCached(index) => {
                     let index = index as usize;
@@ -253,10 +253,9 @@ impl Interpreter<'_> {
                         self.globals.get(index),
                         Some(GlobalSlot::Evaluated(_))
                     ));
-                    debug_assert!(index < self.evaluated_globals.len());
-                    // SAFETY: Cached loads are installed only after successful
-                    // publication, which initializes this dense cache slot.
-                    let value = unsafe { *self.evaluated_globals.get_unchecked(index) };
+                    let value = *self.evaluated_globals.get(index).unwrap_or_else(|| {
+                        solveig_base::ice!("verified global cache index escaped its table")
+                    });
                     self.push(value);
                 }
                 Instr::PushCtorFn { tag, arity } => {
@@ -282,7 +281,7 @@ impl Interpreter<'_> {
                     self.push(Value::FunctionRef { chunk, arity });
                 }
                 Instr::Unary(op) => {
-                    let rhs = self.pop_int();
+                    let rhs = self.pop_int()?;
                     self.push(match op {
                         solveig_ast::ast::UnOp::Neg => rhs
                             .checked_neg()
@@ -291,19 +290,19 @@ impl Interpreter<'_> {
                     });
                 }
                 Instr::Binary(op) => {
-                    let rhs = self.pop_int();
-                    let lhs = self.pop_int();
+                    let rhs = self.pop_int()?;
+                    let lhs = self.pop_int()?;
                     let result = self.evaluate_binary(op, lhs, rhs)?;
                     self.push(result);
                 }
                 Instr::BinaryLocalInt { op, local, rhs } => {
-                    let lhs = self.load_int(local);
+                    let lhs = self.load_int(local)?;
                     let result = self.evaluate_binary(op, lhs, rhs)?;
                     self.push(result);
                 }
                 Instr::BinaryLocals { op, lhs, rhs } => {
-                    let lhs = self.load_int(lhs);
-                    let rhs = self.load_int(rhs);
+                    let lhs = self.load_int(lhs)?;
+                    let rhs = self.load_int(rhs)?;
                     let result = self.evaluate_binary(op, lhs, rhs)?;
                     self.push(result);
                 }
@@ -347,11 +346,9 @@ impl Interpreter<'_> {
                     let n = arg_count as usize;
                     let callee = self.take_callee_under_args(n);
 
-                    if let Some(val) = self.invoke_value(program, InvokeMode::Call, callee, n) {
+                    if let Some(val) = self.invoke_value(program, InvokeMode::Call, callee, n)? {
                         self.push(val);
                     }
-
-                    (code, code_len) = self.instruction_window();
                 }
 
                 Instr::CallKnown { chunk, arg_count } => {
@@ -364,8 +361,6 @@ impl Interpreter<'_> {
                     {
                         self.push(val);
                     }
-
-                    (code, code_len) = self.instruction_window();
                 }
                 Instr::CallKnownLocal {
                     chunk,
@@ -383,8 +378,6 @@ impl Interpreter<'_> {
                     {
                         self.push(val);
                     }
-
-                    (code, code_len) = self.instruction_window();
                 }
                 Instr::CallKnownLocals {
                     chunk,
@@ -405,21 +398,18 @@ impl Interpreter<'_> {
                     {
                         self.push(val);
                     }
-
-                    (code, code_len) = self.instruction_window();
                 }
                 Instr::TailCallN { arg_count } => {
                     self.safe_point();
                     let n = arg_count as usize;
                     let callee = self.take_callee_under_args(n);
 
-                    if let Some(val) = self.invoke_value(program, InvokeMode::TailCall, callee, n)
+                    if let Some(val) =
+                        self.invoke_value(program, InvokeMode::TailCall, callee, n)?
                         && let Some(done) = self.resume_after_return(val)
                     {
                         return Ok(done);
                     }
-
-                    (code, code_len) = self.instruction_window();
                 }
                 Instr::TailCallKnown { chunk, arg_count } => {
                     self.safe_point();
@@ -432,8 +422,6 @@ impl Interpreter<'_> {
                     {
                         return Ok(done);
                     }
-
-                    (code, code_len) = self.instruction_window();
                 }
                 Instr::Return => {
                     let result = self.pop();
@@ -441,8 +429,6 @@ impl Interpreter<'_> {
                     if let Some(done) = self.resume_after_return(result) {
                         return Ok(done);
                     }
-
-                    (code, code_len) = self.instruction_window();
                 }
                 Instr::Jump(target) => {
                     if (target as usize) < self.pc {
@@ -452,6 +438,12 @@ impl Interpreter<'_> {
                 }
                 Instr::JumpIfFalse(target) => {
                     let cond = self.pop();
+                    if cond != self.bools.true_val && cond != self.bools.false_val {
+                        return Err(RuntimeError::invalid_bytecode_value(format!(
+                            "conditional jump received {cond:?}"
+                        ))
+                        .into());
+                    }
                     if cond == self.bools.false_val {
                         if (target as usize) < self.pc {
                             self.safe_point();
@@ -475,14 +467,6 @@ impl Interpreter<'_> {
                 return Err(StepOutcome::Yielded);
             }
         }
-    }
-
-    #[inline(always)]
-    fn instruction_window(&self) -> (*const Instr, usize) {
-        let Some(code) = self.instructions.get(self.chunk) else {
-            solveig_base::ice!("bytecode chunk {} disappeared at runtime", self.chunk);
-        };
-        (code.as_ptr(), code.len())
     }
 
     #[inline(always)]

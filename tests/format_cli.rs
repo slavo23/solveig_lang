@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::support::{TestRoot, temp_root};
+use solveig_syntax::parser::MAX_SYNTAX_NESTING;
 
 const MANIFEST: &str = r#"[package]
 name = "app"
@@ -25,8 +26,7 @@ fn solveig() -> Command {
     Command::new(env!("CARGO_BIN_EXE_solveig"))
 }
 
-#[test]
-fn fmt_stdin_formats_without_a_project() {
+fn format_stdin(source: &str) -> std::process::Output {
     let mut child = solveig()
         .args(["fmt", "--stdin"])
         .stdin(Stdio::piped())
@@ -38,12 +38,16 @@ fn fmt_stdin_formats_without_a_project() {
         .stdin
         .as_mut()
         .expect("formatter stdin should be piped")
-        .write_all(b"main=let x=1 in x+2")
+        .write_all(source.as_bytes())
         .expect("formatter input should be writable");
-
-    let output = child
+    child
         .wait_with_output()
-        .expect("formatter command should finish");
+        .expect("formatter command should finish")
+}
+
+#[test]
+fn fmt_stdin_formats_without_a_project() {
+    let output = format_stdin("main=let x=1 in x+2");
 
     assert!(
         output.status.success(),
@@ -53,6 +57,44 @@ fn fmt_stdin_formats_without_a_project() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("output should be UTF-8"),
         "main = let x = 1 in x + 2\n"
+    );
+}
+
+#[test]
+fn fmt_stdin_round_trips_the_documented_nesting_boundary() {
+    let source = format!(
+        "main = {}1{}\n",
+        "(".repeat(MAX_SYNTAX_NESTING - 1),
+        ")".repeat(MAX_SYNTAX_NESTING - 1)
+    );
+    let first = format_stdin(&source);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let formatted = String::from_utf8(first.stdout).expect("formatter output should be UTF-8");
+    let second = format_stdin(&formatted);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(second.stdout, formatted.as_bytes());
+}
+
+#[test]
+fn fmt_stdin_reports_adversarial_nesting_without_aborting() {
+    let source = format!("main = {}1{}\n", "(".repeat(20_000), ")".repeat(20_000));
+    let output = format_stdin(&source);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "syntax nesting exceeds the supported maximum of {MAX_SYNTAX_NESTING}"
+        )),
+        "{stderr}"
     );
 }
 

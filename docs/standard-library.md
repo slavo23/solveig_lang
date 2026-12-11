@@ -599,9 +599,9 @@ Random draws use explicit immutable `StdGen` state. `mkStdGen` is reproducible;
 reversed bounds and `Just (value, nextGenerator)` otherwise. This
 generator is not cryptographically secure. `secureRandomBytes count` is the
 separate cryptographic effect: it returns `IO SecureRandomError Bytes`, obtains
-host entropy on the bounded worker pool, and is intentionally neither seeded
-nor reproducible. Cancellation stops the caller from waiting but cannot cancel
-an operating-system entropy call already in progress.
+host entropy on the finite owned worker pool, and is intentionally neither
+seeded nor reproducible. Cancellation stops the caller from waiting but cannot
+cancel an operating-system entropy call already in progress.
 
 ## Networking
 

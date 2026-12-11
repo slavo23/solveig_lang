@@ -1,4 +1,4 @@
-//! Cancellable strict child-process capture on the bounded blocking worker pool.
+//! Cancellable strict child-process capture on the scoped process worker.
 
 use super::*;
 use std::process::{Child, Command, ExitStatus as ChildExitStatus, Stdio};

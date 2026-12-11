@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use solveig_driver::Compilation;
+use solveig_syntax::parser::MAX_SYNTAX_NESTING;
 use tempfile::TempDir;
 
 const RUN_CASES: &[&str] = &[
@@ -155,6 +156,39 @@ fn diagnostic_corpus_reports_the_expected_compiler_stage() {
         "diagnostic conformance failures:\n{}",
         failures.join("\n")
     );
+}
+
+#[test]
+fn syntax_nesting_boundary_is_a_controlled_parse_error() {
+    let project = CorpusProject::new();
+    let mut compilation = Compilation::new(project.root());
+    let source = |parentheses: usize| {
+        format!(
+            "main = {}1{}\n",
+            "(".repeat(parentheses),
+            ")".repeat(parentheses)
+        )
+    };
+
+    compilation.set_overlay("src/main.sv", source(MAX_SYNTAX_NESTING - 1));
+    let boundary = compilation
+        .check(false)
+        .expect("boundary-depth source should complete checking");
+    assert!(boundary.success(), "{:#?}", boundary.diagnostics());
+
+    compilation.set_overlay("src/main.sv", source(MAX_SYNTAX_NESTING));
+    let over_limit = compilation
+        .check(false)
+        .expect("over-limit source should return a check result");
+    assert!(over_limit.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code == "PAR0001"
+            && diagnostic.labels.iter().any(|label| {
+                label.message
+                    == format!(
+                        "syntax nesting exceeds the supported maximum of {MAX_SYNTAX_NESTING}"
+                    )
+            })
+    }));
 }
 
 #[test]

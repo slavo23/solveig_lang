@@ -11,22 +11,24 @@ impl Parser<'_> {
         &mut self,
         allow_left_section: bool,
     ) -> Result<(), ParseError> {
-        self.node(SyntaxKind::Expr, |parser| {
-            match parser.current_kind() {
-                Token::Fun => parser.parse_lambda()?,
-                Token::Let => parser.parse_let()?,
-                Token::Do => parser.parse_do()?,
-                Token::If => parser.parse_if()?,
-                Token::Case => parser.parse_case()?,
-                _ => parser.parse_op_chain(allow_left_section)?,
-            }
+        self.nested(|parser| {
+            parser.node(SyntaxKind::Expr, |parser| {
+                match parser.current_kind() {
+                    Token::Fun => parser.parse_lambda()?,
+                    Token::Let => parser.parse_let()?,
+                    Token::Do => parser.parse_do()?,
+                    Token::If => parser.parse_if()?,
+                    Token::Case => parser.parse_case()?,
+                    _ => parser.parse_op_chain(allow_left_section)?,
+                }
 
-            if parser.at(&Token::Colon) {
-                parser.advance();
-                parser.parse_type()?;
-            }
+                if parser.at(&Token::Colon) {
+                    parser.advance();
+                    parser.parse_type()?;
+                }
 
-            Ok(())
+                Ok(())
+            })
         })
     }
 
@@ -312,7 +314,7 @@ impl Parser<'_> {
                         parser.expect(&Token::RParen)?;
                         Ok(())
                     } else {
-                        parser.parse_pattern_arg()
+                        parser.parse_pattern_argument()
                     }
                 })?;
             }

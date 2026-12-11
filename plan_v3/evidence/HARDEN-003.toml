@@ -1,0 +1,96 @@
+task = "HARDEN-003"
+profile = "vm-runtime"
+workspace_fingerprint = "364b6845a6384d7996b71377b0fc4074bfb4b40d"
+unix_timestamp = 1796987393
+passed = true
+
+[[commands]]
+program = "cargo"
+args = [
+    "test",
+    "-p",
+    "solveig-vm",
+]
+duration_milliseconds = 192968
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "test",
+    "--release",
+    "-p",
+    "solveig-vm",
+    "bytecode::verify::tests",
+]
+duration_milliseconds = 18504
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "test",
+    "-p",
+    "solveig-vm",
+]
+duration_milliseconds = 682
+passed = true
+
+[commands.environment]
+SOLVEIG_GC_STRESS = "1"
+
+[[commands]]
+program = "cargo"
+args = [
+    "xtask",
+    "test",
+    "all",
+]
+duration_milliseconds = 506599
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "fmt",
+    "--all",
+    "--",
+    "--check",
+]
+duration_milliseconds = 2514
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "clippy",
+    "--workspace",
+    "--all-targets",
+    "--all-features",
+    "--",
+    "-D",
+    "warnings",
+]
+duration_milliseconds = 131862
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "git"
+args = [
+    "diff",
+    "--check",
+]
+duration_milliseconds = 312
+passed = true
+
+[commands.environment]

@@ -27,12 +27,12 @@ cache operations under emitter-only assumptions.
 
 ## Acceptance criteria
 
-- [ ] Safe Rust callers cannot construct data that reaches unchecked execution
+- [x] Safe Rust callers cannot construct data that reaches unchecked execution
       without verification.
-- [ ] User source and malformed embedding input produce controlled errors or
+- [x] User source and malformed embedding input produce controlled errors or
       compiler-internal errors, never undefined behavior.
-- [ ] Every remaining `unsafe` operation has a locally proven invariant and a
+- [x] Every remaining `unsafe` operation has a locally proven invariant and a
       testable boundary.
-- [ ] Release-mode malformed-bytecode tests cover all verifier categories.
-- [ ] Existing programs and bytecode snapshots remain correct.
-- [ ] The `vm-runtime` profile passes.
+- [x] Release-mode malformed-bytecode tests cover all verifier categories.
+- [x] Existing programs and bytecode snapshots remain correct.
+- [x] The `vm-runtime` profile passes.

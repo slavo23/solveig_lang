@@ -11,6 +11,11 @@ use std::rc::Rc;
 use solveig_lower::LowerPattern;
 use solveig_lower::closure_ir::{CCExpr, CCFunction, CCGlobalDef, CCProgram};
 
+mod verify;
+
+pub(crate) use verify::VerifiedBytecodeProgram;
+pub use verify::{BytecodeError, BytecodeErrorKind};
+
 const NON_EXHAUSTIVE_CASE_TRAP: u16 = 1;
 
 #[repr(u8)]

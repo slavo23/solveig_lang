@@ -336,7 +336,7 @@ fn io_callback_yields_and_resumes_through_the_same_safe_point() {
 #[test]
 fn typed_io_failure_survives_collection_and_skips_bind_continuations() {
     let program = program(vec![global("main", int(0))], Vec::new(), &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let process = runtime.allocate_process();
     assert_eq!(runtime.run_queue.pop_front(), Some(process));
     let error = runtime.alloc_str_for_test("typed failure");
@@ -367,7 +367,7 @@ fn typed_io_failure_survives_collection_and_skips_bind_continuations() {
 #[test]
 fn raised_defect_value_survives_collection() {
     let program = program(vec![global("main", int(0))], Vec::new(), &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let process = runtime.allocate_process();
     assert_eq!(runtime.run_queue.pop_front(), Some(process));
     let defect = runtime.alloc_str_for_test("captured defect");
@@ -419,7 +419,7 @@ fn host_io_failure_becomes_the_matching_typed_error_constructor() {
             ),
         ],
     );
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let process_id = runtime.allocate_process();
     assert_eq!(runtime.run_queue.pop_front(), Some(process_id));
     let mut process = runtime.take_process(process_id);
@@ -509,7 +509,7 @@ fn host_io_failure_becomes_the_matching_typed_error_constructor() {
 #[test]
 fn typed_io_handler_frames_keep_their_values_live() {
     let program = program(vec![global("main", int(0))], Vec::new(), &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let process = runtime.allocate_process();
     assert_eq!(runtime.run_queue.pop_front(), Some(process));
     let caught = runtime.alloc_str_for_test("catch");
@@ -576,19 +576,16 @@ fn typed_io_handler_frames_keep_their_values_live() {
 fn scheduler_waits_for_worker_io_and_wakes_the_blocked_process() {
     let program = program(vec![global("main", int(0))], vec![], &[]);
     let bytecode = lower_to_bytecode(&program);
-    let mut input = Cursor::new(b"from worker\n".to_vec());
-    let mut output = Vec::new();
-    let mut errors = Vec::new();
-    let input = Mutex::new(&mut input as &mut (dyn BufRead + Send));
-    let output = Mutex::new(&mut output as &mut (dyn Write + Send));
-    let errors = Mutex::new(&mut errors as &mut (dyn Write + Send));
+    let input = Box::new(Cursor::new(b"from worker\n".to_vec()));
+    let output = Box::new(Vec::new());
+    let errors = Box::new(Vec::new());
 
     thread::scope(|scope| {
         let io = IoSubsystem::start(
             scope,
-            &input,
-            &output,
-            &errors,
+            input,
+            output,
+            errors,
             (false, false),
             &[],
             Path::new("."),
@@ -633,22 +630,19 @@ fn scheduler_runs_another_process_while_worker_io_is_blocked() {
     let program = program(vec![global("main", int(0))], vec![], &[]);
     let bytecode = lower_to_bytecode(&program);
     let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let mut input = std::io::BufReader::new(GatedRead {
+    let input = Box::new(std::io::BufReader::new(GatedRead {
         release: Some(release_rx),
         contents: Cursor::new(b"eventually\n".to_vec()),
-    });
-    let mut output = Vec::new();
-    let mut errors = Vec::new();
-    let input = Mutex::new(&mut input as &mut (dyn BufRead + Send));
-    let output = Mutex::new(&mut output as &mut (dyn Write + Send));
-    let errors = Mutex::new(&mut errors as &mut (dyn Write + Send));
+    }));
+    let output = Box::new(Vec::new());
+    let errors = Box::new(Vec::new());
 
     thread::scope(|scope| {
         let io = IoSubsystem::start(
             scope,
-            &input,
-            &output,
-            &errors,
+            input,
+            output,
+            errors,
             (false, false),
             &[],
             Path::new("."),
@@ -697,22 +691,19 @@ fn interruption_cancels_a_blocked_worker_io_registration() {
     let program = program(vec![global("main", int(0))], vec![], &[]);
     let bytecode = lower_to_bytecode(&program);
     let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let mut input = std::io::BufReader::new(GatedRead {
+    let input = Box::new(std::io::BufReader::new(GatedRead {
         release: Some(release_rx),
         contents: Cursor::new(b"discarded\n".to_vec()),
-    });
-    let mut output = Vec::new();
-    let mut errors = Vec::new();
-    let input = Mutex::new(&mut input as &mut (dyn BufRead + Send));
-    let output = Mutex::new(&mut output as &mut (dyn Write + Send));
-    let errors = Mutex::new(&mut errors as &mut (dyn Write + Send));
+    }));
+    let output = Box::new(Vec::new());
+    let errors = Box::new(Vec::new());
 
     thread::scope(|scope| {
         let io = IoSubsystem::start(
             scope,
-            &input,
-            &output,
-            &errors,
+            input,
+            output,
+            errors,
             (false, false),
             &[],
             Path::new("."),
@@ -751,6 +742,96 @@ fn interruption_cancels_a_blocked_worker_io_registration() {
             .expect_err("a cancelled completion must not wake its former process");
         assert_eq!(error.message, "all threads are blocked forever");
     });
+}
+
+#[test]
+fn completed_main_does_not_wait_for_input_and_output_still_progresses() {
+    struct GatedRead {
+        entered: Option<std::sync::mpsc::Sender<()>>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl std::io::Read for GatedRead {
+        fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(entered) = self.entered.take() {
+                entered
+                    .send(())
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+            }
+            self.release
+                .recv()
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            Ok(0)
+        }
+    }
+
+    let program = program(vec![global("main", int(0))], vec![], &[]);
+    let bytecode = lower_to_bytecode(&program);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let (output, captured) = captured_stream();
+
+    let runtime_thread = std::thread::spawn(move || {
+        let input = Box::new(std::io::BufReader::new(GatedRead {
+            entered: Some(entered_tx),
+            release: release_rx,
+        }));
+        let output = Box::new(output);
+        let errors = Box::new(Vec::new());
+
+        let result = thread::scope(|scope| {
+            let io = IoSubsystem::start(
+                scope,
+                input,
+                output,
+                errors,
+                (false, false),
+                &[],
+                Path::new("."),
+            )
+            .expect("IO workers should start");
+            let mut runtime = Runtime::new_with_io(bytecode, io);
+            let main = runtime.allocate_process();
+            assert_eq!(runtime.run_queue.pop_front(), Some(main));
+            let blocked = runtime.allocate_process();
+            assert_eq!(runtime.run_queue.pop_front(), Some(blocked));
+            let request = runtime
+                .io
+                .issue(blocked, io_worker::IoRequest::ReadLine)
+                .expect("readLine request should enter its dedicated worker");
+            runtime.processes[blocked].status = ProcStatus::Blocked(BlockReason::Io(request));
+
+            entered_rx
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .expect("input worker should enter the gated host read");
+            let text = runtime.heap.alloc_str("output-after-blocked-input");
+            let action = runtime.heap.alloc(HeapObject::IoAction(IoAction::Print {
+                text,
+                newline: true,
+            }));
+            scheduler::schedule_io(&mut runtime, main, action)
+        });
+        done_tx
+            .send(result)
+            .expect("shutdown result receiver should remain connected");
+    });
+
+    let result = done_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("completed main must not wait for the blocked host input");
+    assert_eq!(result, Ok((Value::Unit, ExitStatus::SUCCESS)));
+    assert_eq!(
+        String::from_utf8(captured_bytes(&captured)).expect("test output should be UTF-8"),
+        "output-after-blocked-input\n"
+    );
+
+    release_tx
+        .send(())
+        .expect("detached input worker should still own the gated reader");
+    runtime_thread
+        .join()
+        .expect("runtime fixture thread should finish cleanly");
 }
 
 #[test]
@@ -794,19 +875,16 @@ fn interruption_terminates_and_reaps_an_active_child_process() {
 
     let program = program(vec![global("main", int(0))], vec![], &[]);
     let bytecode = lower_to_bytecode(&program);
-    let mut input = Cursor::new(Vec::new());
-    let mut output = Vec::new();
-    let mut errors = Vec::new();
-    let input = Mutex::new(&mut input as &mut (dyn BufRead + Send));
-    let output = Mutex::new(&mut output as &mut (dyn Write + Send));
-    let errors = Mutex::new(&mut errors as &mut (dyn Write + Send));
+    let input = Box::new(Cursor::new(Vec::new()));
+    let output = Box::new(Vec::new());
+    let errors = Box::new(Vec::new());
 
     thread::scope(|scope| {
         let io = IoSubsystem::start(
             scope,
-            &input,
-            &output,
-            &errors,
+            input,
+            output,
+            errors,
             (false, false),
             &[],
             Path::new("."),
@@ -915,19 +993,16 @@ fn interruption_terminates_and_reaps_a_live_scoped_child_process() {
 
     let program = program(vec![global("main", int(0))], vec![], &[]);
     let bytecode = lower_to_bytecode(&program);
-    let mut input = Cursor::new(Vec::new());
-    let mut output = Vec::new();
-    let mut errors = Vec::new();
-    let input = Mutex::new(&mut input as &mut (dyn BufRead + Send));
-    let output = Mutex::new(&mut output as &mut (dyn Write + Send));
-    let errors = Mutex::new(&mut errors as &mut (dyn Write + Send));
+    let input = Box::new(Cursor::new(Vec::new()));
+    let output = Box::new(Vec::new());
+    let errors = Box::new(Vec::new());
 
     thread::scope(|scope| {
         let io = IoSubsystem::start(
             scope,
-            &input,
-            &output,
-            &errors,
+            input,
+            output,
+            errors,
             (false, false),
             &[],
             Path::new("."),
@@ -1035,7 +1110,7 @@ fn interruption_terminates_and_reaps_a_live_scoped_child_process() {
 #[test]
 fn nested_interruption_masks_restore_one_depth_at_a_time() {
     let program = program(vec![global("main", int(0))], Vec::new(), &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let process = runtime.allocate_process();
     runtime.run_queue.clear();
     let mut process = runtime.take_process(process);
@@ -1053,7 +1128,7 @@ fn nested_interruption_masks_restore_one_depth_at_a_time() {
 #[test]
 fn virtual_timers_wake_in_deadline_order_without_host_waiting() {
     let program = program(vec![global("main", int(0))], Vec::new(), &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     runtime.timers = TimerQueue::virtual_time();
     let late = runtime.allocate_process();
     let early = runtime.allocate_process();
@@ -1072,7 +1147,7 @@ fn virtual_timers_wake_in_deadline_order_without_host_waiting() {
 #[test]
 fn timer_cancellation_removes_the_exact_registration() {
     let program = program(vec![global("main", int(0))], Vec::new(), &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     runtime.timers = TimerQueue::virtual_time();
     let process = runtime.allocate_process();
     runtime.run_queue.clear();
@@ -1087,7 +1162,7 @@ fn timer_cancellation_removes_the_exact_registration() {
 #[test]
 fn simultaneous_virtual_timers_wake_in_process_order() {
     let program = program(vec![global("main", int(0))], Vec::new(), &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     runtime.timers = TimerQueue::virtual_time();
     let first = runtime.allocate_process();
     let second = runtime.allocate_process();
@@ -1105,7 +1180,7 @@ fn simultaneous_virtual_timers_wake_in_process_order() {
 #[test]
 fn scheduler_reports_deadlock_when_no_process_can_make_progress() {
     let program = program(vec![global("main", int(0))], vec![], &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let process_id = runtime.allocate_process();
     assert_eq!(runtime.run_queue.pop_front(), Some(process_id));
     runtime.processes[process_id].status =
@@ -1336,7 +1411,7 @@ fn repeated_global_load_patches_its_runtime_instruction() {
     let entry = bytecode
         .global_index_by_name("main")
         .expect("global cache fixture should contain main");
-    let mut runtime = Runtime::new(bytecode);
+    let mut runtime = Runtime::new_for_test(bytecode);
 
     let (_, outcome) = evaluate_entry(&mut runtime, entry);
 
@@ -1403,7 +1478,7 @@ fn blackhole_waiters_resume_with_the_published_value() {
         Vec::new(),
         &[],
     );
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let owner_id = runtime.allocate_process();
     let first_waiter_id = runtime.allocate_process();
     let second_waiter_id = runtime.allocate_process();
@@ -1476,7 +1551,7 @@ fn interrupted_global_owner_restores_thunk_and_retries_waiters() {
         Vec::new(),
         &[],
     );
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let owner = runtime.allocate_process();
     let waiter = runtime.allocate_process();
     runtime.run_queue.clear();
@@ -1517,7 +1592,7 @@ fn blackhole_owner_failure_reaches_waiters_and_their_owned_globals() {
         Vec::new(),
         &[],
     );
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let owner_id = runtime.allocate_process();
     let waiter_id = runtime.allocate_process();
     runtime.run_queue.clear();
@@ -1549,7 +1624,7 @@ fn blackhole_owner_failure_reaches_waiters_and_their_owned_globals() {
 #[test]
 fn global_owner_reentry_is_a_cycle_not_a_waiter() {
     let program = program(vec![global("loop", global_ref(0))], Vec::new(), &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
 
     let (id, outcome) = evaluate_entry(&mut runtime, 0);
 
@@ -1585,7 +1660,7 @@ fn start_process_global(runtime: &mut Runtime, process_id: ProcessId, global_ind
 
 fn runtime_with_reduction_budget(program: BytecodeProgram, reduction_budget: u32) -> Runtime {
     Runtime::new_with_heap_and_reduction_budget(
-        program,
+        verified_test_program(program),
         Heap::default(),
         reduction_budget,
         IoSubsystem::inactive(),
@@ -1828,7 +1903,7 @@ fn runtime_step_finishes_and_records_process_status() {
     let entry = bytecode
         .global_index_by_name("main")
         .expect("runtime step fixture should contain main");
-    let mut runtime = Runtime::new(bytecode);
+    let mut runtime = Runtime::new_for_test(bytecode);
 
     let (id, outcome) = evaluate_entry(&mut runtime, entry);
 
@@ -1844,7 +1919,7 @@ fn runtime_step_finishes_and_records_process_status() {
 #[test]
 fn gc_traces_roots_in_every_inactive_process() {
     let program = program(vec![global("main", int(0))], Vec::new(), &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let rooted = runtime.alloc_str_for_test("rooted");
     let process = runtime.allocate_process();
     runtime.processes[process].status = ProcStatus::Finished(rooted);
@@ -1975,7 +2050,7 @@ fn scheduler_completes_ten_thousand_threads() {
     const THREADS: usize = 10_000;
 
     let program = program(vec![global("main", int(0))], Vec::new(), &[]);
-    let mut runtime = Runtime::new(lower_to_bytecode(&program));
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let main = runtime.allocate_process();
     runtime.run_queue.clear();
     let action = runtime
@@ -2001,11 +2076,8 @@ fn scheduler_completes_ten_thousand_threads() {
         assert_eq!(process.mask_depth, 2);
     }
 
-    let mut stderr = Vec::new();
-    let stderr = Mutex::new(&mut stderr as &mut (dyn Write + Send));
-
     assert_eq!(
-        scheduler::schedule_io(&mut runtime, main, action, &stderr),
+        scheduler::schedule_io(&mut runtime, main, action),
         Ok((Value::Unit, ExitStatus::SUCCESS))
     );
     assert_eq!(

@@ -196,18 +196,18 @@ impl Compilation {
         options: CompileOptions,
         args: &[String],
     ) -> Result<ExitStatus, DriverError> {
-        let mut stdin = io::BufReader::new(io::stdin());
-        let mut stdout = io::stdout();
+        let stdin = Box::new(io::BufReader::new(io::stdin()));
+        let stdout = Box::new(io::stdout());
 
-        self.run_project_with_streams(entry_name, options, &mut stdin, &mut stdout, args)
+        self.run_project_with_streams(entry_name, options, stdin, stdout, args)
     }
 
     pub fn run_project_with_streams(
         &mut self,
         entry_name: &str,
         options: CompileOptions,
-        stdin: &mut (dyn BufRead + Send),
-        stdout: &mut (dyn Write + Send),
+        stdin: Box<dyn BufRead + Send>,
+        mut stdout: Box<dyn Write + Send>,
         args: &[String],
     ) -> Result<ExitStatus, DriverError> {
         let prepared = self.prepare_project_run(entry_name, options)?;

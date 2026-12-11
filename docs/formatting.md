@@ -141,7 +141,9 @@ The formatter does not guess through syntax errors. If any selected file has a
 parser error, the command reports normal Solveig diagnostics, returns a failure
 status, and leaves every selected file unchanged. Permissions and all parses
 are validated before the first write, so a multi-file operation is not partly
-applied.
+applied. This includes source beyond the documented
+[frontend nesting limit](diagnostics.md#parser); adversarial nesting produces a
+normal diagnostic rather than aborting the formatter.
 
 ## Check formatting in CI
 

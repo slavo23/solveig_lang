@@ -57,6 +57,10 @@ system. *No ariadne, no LSP types.*
 Owns the lexer, the event-emitting parser, the CST arena, fixity resolution,
 and CST→AST lowering. Knows nothing about name resolution or types. After the
 Phase R repair it does **not** intern: the CST holds spans, not `Symbol`s.
+Expression, pattern, and type parsing share one parser-owned recursive nesting
+budget. Exceeding it is a recoverable source diagnostic, so no later recursive
+compiler traversal receives a source tree deeper than the common frontend
+boundary.
 
 **`solveig-fmt`** — turns one lossless CST, or one structurally selected CST
 subtree, into canonical Solveig source text. Depends only on `solveig-syntax`
@@ -84,6 +88,15 @@ and client-TLS state, and structured program exit. It also owns runtime-local
 clocks and explicit pseudorandom state. Owns `RuntimeError` and `ExitStatus`.
 Knows nothing about source text beyond the span table it carries for error
 reporting.
+
+Its IO boundary follows Decision #180: embedding streams and ordinary blocking
+requests cross to finite workers as owned `Send + 'static` data, so cancellation
+may safely abandon a host call that has no portable cancellation primitive.
+Standard input never shares an ordered output queue. Strict processes retain a
+scoped terminate-and-reap worker; sockets and TLS retain their readiness-loop
+cancellation. Every terminal main outcome first interrupts and drains live
+siblings. No host worker may retain a VM value, heap reference, or caller
+borrow.
 
 **`solveig-report`** — renders `Diagnostic` values to a terminal via ariadne.
 The only crate that may depend on ariadne.

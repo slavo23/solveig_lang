@@ -35,23 +35,22 @@ impl BytecodeProgram {
             let labels = collect_chunk_labels(chunk);
 
             for (pc, instr) in chunk.code.iter().enumerate() {
-                let pc_u32 = u32::try_from(pc)
-                    .unwrap_or_else(|_| solveig_base::ice!("program counter {pc} does not fit in u32"));
-
-                if labels.contains(&pc_u32) {
+                if let Ok(pc_u32) = u32::try_from(pc)
+                    && labels.contains(&pc_u32)
+                {
                     out.push_str(&format_label_line(pc_u32));
                 }
 
                 match instr {
                     Instr::Match(table_ix) => {
                         let table_ix = *table_ix as usize;
-                        let table = chunk.match_tables.get(table_ix).unwrap_or_else(|| {
-                            solveig_base::ice!(
-                                "chunk '{}' references missing match table {}",
-                                chunk.name,
-                                table_ix
-                            )
-                        });
+                        let Some(table) = chunk.match_tables.get(table_ix) else {
+                            out.push_str(&format_code_line(
+                                pc,
+                                format!("Match table={table_ix} <missing>"),
+                            ));
+                            continue;
+                        };
 
                         out.push_str(&format_code_line(
                             pc,
@@ -119,13 +118,11 @@ fn collect_chunk_labels(chunk: &Chunk) -> BTreeSet<u32> {
                 labels.insert(*target);
             }
             Instr::Match(table_ix) => {
-                let table = chunk
-                    .match_tables
-                    .get(*table_ix as usize)
-                    .expect("ICE: bytecode match instruction references missing table");
-                labels.insert(table.else_target);
-                for arm in &table.arms {
-                    labels.insert(arm.target);
+                if let Some(table) = chunk.match_tables.get(*table_ix as usize) {
+                    labels.insert(table.else_target);
+                    for arm in &table.arms {
+                        labels.insert(arm.target);
+                    }
                 }
             }
             _ => {}

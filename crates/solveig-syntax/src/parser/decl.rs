@@ -15,7 +15,7 @@ impl Parser<'_> {
             }
 
             while parser.is_pattern_arg_start() {
-                parser.parse_pattern_arg()?;
+                parser.parse_pattern_argument()?;
             }
 
             parser.expect(&Token::Eq)?;
@@ -227,7 +227,7 @@ impl Parser<'_> {
                 }
                 parser.expect_value_name()?;
                 while parser.is_pattern_arg_start() {
-                    parser.parse_pattern_arg()?;
+                    parser.parse_pattern_argument()?;
                 }
                 parser.expect(&Token::Eq)?;
                 parser.parse_expr()?;

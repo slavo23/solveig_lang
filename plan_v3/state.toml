@@ -1,6 +1,6 @@
 schema = 1
-active_task = "HARDEN-001"
-last_completed = "WORKFLOW-001"
+active_task = "HARDEN-004"
+last_completed = "HARDEN-003"
 
 [[tasks]]
 id = "WORKFLOW-001"
@@ -21,7 +21,7 @@ owner_gates = []
 [[tasks]]
 id = "HARDEN-001"
 title = "Verified bytecode execution boundary"
-status = "active"
+status = "completed"
 priority = 900
 authority = "autonomous"
 validation = "vm-runtime"
@@ -40,7 +40,7 @@ owner_gates = []
 [[tasks]]
 id = "HARDEN-002"
 title = "Compiler nesting protection"
-status = "ready"
+status = "completed"
 priority = 800
 authority = "autonomous"
 validation = "compiler"
@@ -56,7 +56,7 @@ owner_gates = []
 [[tasks]]
 id = "HARDEN-003"
 title = "Guaranteed IO cancellation and shutdown"
-status = "ready"
+status = "completed"
 priority = 700
 authority = "autonomous"
 validation = "vm-runtime"
@@ -73,7 +73,7 @@ owner_gates = []
 [[tasks]]
 id = "HARDEN-004"
 title = "Process lifecycle and scheduler memory reclamation"
-status = "ready"
+status = "active"
 priority = 600
 authority = "autonomous"
 validation = "vm-runtime"

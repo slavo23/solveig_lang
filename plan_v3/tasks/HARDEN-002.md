@@ -15,8 +15,8 @@ CLI, formatter, or language server.
 
 ## Acceptance criteria
 
-- [ ] The 20,000-parenthesis reproducer cannot overflow the native stack.
-- [ ] Limits produce a stable source diagnostic.
-- [ ] Ordinary deep programs remain supported up to the documented bound.
-- [ ] Parser recovery and formatter round trips remain correct.
-- [ ] The `compiler` profile passes.
+- [x] The 20,000-parenthesis reproducer cannot overflow the native stack.
+- [x] Limits produce a stable source diagnostic.
+- [x] Ordinary deep programs remain supported up to the documented bound.
+- [x] Parser recovery and formatter round trips remain correct.
+- [x] The `compiler` profile passes.

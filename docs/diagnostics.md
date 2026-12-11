@@ -19,6 +19,19 @@ runtime failures are not catchable by program code.
 | --- | --- |
 | `PAR0001` | Parse error. The parser could not understand the source at this location and recovered where possible. |
 
+Expressions, patterns, and types share one frontend nesting budget. A source
+may contain at most 128 mutually recursive syntax levels; the outer expression,
+pattern, or type counts as the first level. For example, an atomic expression
+may therefore be surrounded by 127 nested pairs of parentheses. Flat function
+applications, operator chains, declarations, and collection elements do not
+consume one level per item.
+
+Source that exceeds the budget receives `PAR0001` with `syntax nesting exceeds
+the supported maximum of 128`. This is a controlled compiler resource limit,
+not an internal error: parsing recovers losslessly where possible, the
+formatter refuses to rewrite the invalid source, and editor queries remain
+available.
+
 ## Resolver
 
 | Code | Meaning |

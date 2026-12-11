@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread;
 
 use solveig_driver::{
@@ -15,6 +15,30 @@ use solveig_driver::{
 };
 
 use crate::support;
+
+struct CapturedOutput(mpsc::Sender<Vec<u8>>);
+
+fn captured_output() -> (CapturedOutput, mpsc::Receiver<Vec<u8>>) {
+    let (sender, receiver) = mpsc::channel();
+    (CapturedOutput(sender), receiver)
+}
+
+fn captured_bytes(receiver: &mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+    receiver.try_iter().flatten().collect()
+}
+
+impl Write for CapturedOutput {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .send(bytes.to_vec())
+            .map_err(|_disconnected| std::io::Error::other("captured output was disconnected"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 fn project_run_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -203,8 +227,8 @@ main = do
 "#,
     );
 
-    let mut stdin = Cursor::new("Solveig\n");
-    let mut stdout = Vec::new();
+    let stdin = Box::new(Cursor::new(b"Solveig\n".to_vec()));
+    let (stdout, captured) = captured_output();
     let args = vec!["one".to_string(), "two".to_string()];
 
     let mut compilation = Compilation::new(&project_root);
@@ -212,18 +236,99 @@ main = do
         .run_project_with_streams(
             "main",
             CompileOptions::test_support(),
-            &mut stdin,
-            &mut stdout,
+            stdin,
+            Box::new(stdout),
             &args,
         )
         .expect("stream-backed IO project should run");
 
     assert_eq!(
-        String::from_utf8(stdout).expect("Solveig stdout should be UTF-8"),
+        String::from_utf8(captured_bytes(&captured)).expect("Solveig stdout should be UTF-8"),
         "name> Solveig\none\ntwo\n"
     );
 
     drop(project_root);
+}
+
+#[test]
+fn completed_main_does_not_wait_for_a_child_blocked_on_host_input() {
+    struct GatedRead {
+        entered: Option<std::sync::mpsc::Sender<()>>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl std::io::Read for GatedRead {
+        fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(entered) = self.entered.take() {
+                entered
+                    .send(())
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+            }
+            self.release
+                .recv()
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            Ok(0)
+        }
+    }
+
+    let _guard = project_run_lock();
+    let project_root = write_temp_project(
+        "blocked_input_shutdown",
+        r#"import std.thread(spawn)
+import std.time(milliseconds, sleep)
+
+waitForInput : Task ()
+waitForInput = do
+    _ <- readLine
+    pureIO ()
+
+main : Task ()
+main = do
+    _ <- spawn waitForInput
+    sleep (milliseconds 1)
+    printLine "output-after-blocked-input"
+"#,
+    );
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let (output, captured) = captured_output();
+
+    let runtime = thread::spawn(move || {
+        let input = Box::new(std::io::BufReader::new(GatedRead {
+            entered: Some(entered_tx),
+            release: release_rx,
+        }));
+        let result = Compilation::new(&project_root).run_project_with_streams(
+            "main",
+            CompileOptions::test_support(),
+            input,
+            Box::new(output),
+            &[],
+        );
+        done_tx
+            .send(result)
+            .expect("shutdown result receiver should remain connected");
+    });
+
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("child should enter the gated host read");
+    done_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("completed main must not wait for blocked host input")
+        .expect("blocked-input shutdown program should run");
+    assert_eq!(
+        String::from_utf8(captured_bytes(&captured)).expect("Solveig stdout should be UTF-8"),
+        "output-after-blocked-input\n"
+    );
+
+    release_tx
+        .send(())
+        .expect("detached input worker should still own the gated reader");
+    runtime
+        .join()
+        .expect("runtime fixture thread should finish cleanly");
 }
 
 #[test]

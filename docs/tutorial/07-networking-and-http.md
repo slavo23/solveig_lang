@@ -429,7 +429,7 @@ produced by `resolveHost`, and `Endpoint` pairs one resolved address with a
 port.
 
 `withTcpConnection` performs resolution and tries returned addresses in order
-until one connects. DNS runs on the bounded host worker pool, so it does not
+until one connects. DNS runs on the finite owned host worker pool, so it does not
 freeze the green-thread scheduler. Resolution and connection failure remain
 `NetError`, with host context retained.
 

@@ -23,6 +23,7 @@ commands = [
 description = "VM, heap, lowering, scheduler, or host-runtime behavior"
 commands = [
     { program = "cargo", args = ["test", "-p", "solveig-vm"] },
+    { program = "cargo", args = ["test", "--release", "-p", "solveig-vm", "bytecode::verify::tests"] },
     { program = "cargo", args = ["test", "-p", "solveig-vm"], environment = { SOLVEIG_GC_STRESS = "1" } },
     { program = "cargo", args = ["xtask", "test", "all"] },
     { program = "cargo", args = ["fmt", "--all", "--", "--check"] },

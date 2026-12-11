@@ -5,7 +5,6 @@
 use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 mod file;
 mod http;
@@ -231,9 +230,9 @@ impl HandleTable {
     pub(crate) fn perform(
         &mut self,
         request: HandleRequest,
-        stdin: &Mutex<&mut (dyn BufRead + Send)>,
-        stdout: &Mutex<&mut (dyn Write + Send)>,
-        stderr: &Mutex<&mut (dyn Write + Send)>,
+        stdin: &mut (dyn BufRead + Send),
+        stdout: &mut (dyn Write + Send),
+        stderr: &mut (dyn Write + Send),
     ) -> Result<HandleOutput, HandleFailure> {
         match request {
             HandleRequest::OpenFile { handle, path, mode } => self.open_file(handle, path, mode),
@@ -262,8 +261,8 @@ impl HandleTable {
 
     pub(crate) fn shutdown(
         &mut self,
-        stdout: &Mutex<&mut (dyn Write + Send)>,
-        stderr: &Mutex<&mut (dyn Write + Send)>,
+        stdout: &mut (dyn Write + Send),
+        stderr: &mut (dyn Write + Send),
     ) {
         for slot in &mut self.slots {
             if let HandleSlot::Open(host) = slot {
@@ -305,8 +304,8 @@ impl HandleTable {
     fn close(
         &mut self,
         handle: HandleId,
-        stdout: &Mutex<&mut (dyn Write + Send)>,
-        stderr: &Mutex<&mut (dyn Write + Send)>,
+        stdout: &mut (dyn Write + Send),
+        stderr: &mut (dyn Write + Send),
     ) -> Result<HandleOutput, HandleFailure> {
         let slot = self.slot_mut(handle);
         let label = slot_label(slot, handle);
@@ -325,8 +324,8 @@ impl HandleTable {
     fn flush(
         &mut self,
         handle: HandleId,
-        stdout: &Mutex<&mut (dyn Write + Send)>,
-        stderr: &Mutex<&mut (dyn Write + Send)>,
+        stdout: &mut (dyn Write + Send),
+        stderr: &mut (dyn Write + Send),
     ) -> Result<HandleOutput, HandleFailure> {
         let slot = self.slot_mut(handle);
         let label = slot_label(slot, handle);
@@ -341,7 +340,7 @@ impl HandleTable {
     fn get_line(
         &mut self,
         handle: HandleId,
-        stdin: &Mutex<&mut (dyn BufRead + Send)>,
+        stdin: &mut (dyn BufRead + Send),
     ) -> Result<HandleOutput, HandleFailure> {
         let slot = self.slot_mut(handle);
         let label = slot_label(slot, handle);
@@ -360,7 +359,7 @@ impl HandleTable {
     fn get_contents(
         &mut self,
         handle: HandleId,
-        stdin: &Mutex<&mut (dyn BufRead + Send)>,
+        stdin: &mut (dyn BufRead + Send),
     ) -> Result<HandleOutput, HandleFailure> {
         let slot = self.slot_mut(handle);
         let label = slot_label(slot, handle);
@@ -380,7 +379,7 @@ impl HandleTable {
         &mut self,
         handle: HandleId,
         maximum: i64,
-        stdin: &Mutex<&mut (dyn BufRead + Send)>,
+        stdin: &mut (dyn BufRead + Send),
     ) -> Result<HandleOutput, HandleFailure> {
         let slot = self.slot_mut(handle);
         let label = slot_label(slot, handle);
@@ -402,8 +401,8 @@ impl HandleTable {
         &mut self,
         handle: HandleId,
         bytes: &[u8],
-        stdout: &Mutex<&mut (dyn Write + Send)>,
-        stderr: &Mutex<&mut (dyn Write + Send)>,
+        stdout: &mut (dyn Write + Send),
+        stderr: &mut (dyn Write + Send),
     ) -> Result<HandleOutput, HandleFailure> {
         let slot = self.slot_mut(handle);
         let label = slot_label(slot, handle);
@@ -428,7 +427,7 @@ impl HandleTable {
     fn is_eof(
         &mut self,
         handle: HandleId,
-        stdin: &Mutex<&mut (dyn BufRead + Send)>,
+        stdin: &mut (dyn BufRead + Send),
     ) -> Result<HandleOutput, HandleFailure> {
         let slot = self.slot_mut(handle);
         let label = slot_label(slot, handle);
@@ -448,8 +447,8 @@ impl HandleTable {
         &mut self,
         handle: HandleId,
         buffering: Buffering,
-        stdout: &Mutex<&mut (dyn Write + Send)>,
-        stderr: &Mutex<&mut (dyn Write + Send)>,
+        stdout: &mut (dyn Write + Send),
+        stderr: &mut (dyn Write + Send),
     ) -> Result<HandleOutput, HandleFailure> {
         let slot = self.slot_mut(handle);
         let label = slot_label(slot, handle);
@@ -500,8 +499,8 @@ fn slot_label(slot: &HandleSlot, handle: HandleId) -> String {
 
 fn flush_host(
     host: &mut HostHandle,
-    stdout: &Mutex<&mut (dyn Write + Send)>,
-    stderr: &Mutex<&mut (dyn Write + Send)>,
+    stdout: &mut (dyn Write + Send),
+    stderr: &mut (dyn Write + Send),
 ) -> io::Result<()> {
     match host {
         HostHandle::Input { .. } | HostHandle::Http(_) => Ok(()),
@@ -519,10 +518,7 @@ fn http_bytes_only() -> io::Error {
     )
 }
 
-fn read_standard_line(stdin: &Mutex<&mut (dyn BufRead + Send)>) -> io::Result<String> {
-    let mut stdin = stdin
-        .lock()
-        .map_err(|_poisoned| io::Error::other("stdin lock was poisoned"))?;
+fn read_standard_line(stdin: &mut (dyn BufRead + Send)) -> io::Result<String> {
     let mut line = String::new();
     stdin.read_line(&mut line)?;
     if line.ends_with('\n') {
@@ -534,19 +530,13 @@ fn read_standard_line(stdin: &Mutex<&mut (dyn BufRead + Send)>) -> io::Result<St
     Ok(line)
 }
 
-fn read_standard_contents(stdin: &Mutex<&mut (dyn BufRead + Send)>) -> io::Result<String> {
-    let mut stdin = stdin
-        .lock()
-        .map_err(|_poisoned| io::Error::other("stdin lock was poisoned"))?;
+fn read_standard_contents(stdin: &mut (dyn BufRead + Send)) -> io::Result<String> {
     let mut contents = String::new();
     stdin.read_to_string(&mut contents)?;
     Ok(contents)
 }
 
-fn read_standard_bytes(
-    stdin: &Mutex<&mut (dyn BufRead + Send)>,
-    maximum: i64,
-) -> io::Result<Vec<u8>> {
+fn read_standard_bytes(stdin: &mut (dyn BufRead + Send), maximum: i64) -> io::Result<Vec<u8>> {
     let maximum = usize::try_from(maximum).map_err(|_negative| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -561,18 +551,12 @@ fn read_standard_bytes(
         )
     })?;
     bytes.resize(maximum, 0);
-    let mut stdin = stdin
-        .lock()
-        .map_err(|_poisoned| io::Error::other("stdin lock was poisoned"))?;
     let read = stdin.read(&mut bytes)?;
     bytes.truncate(read);
     Ok(bytes)
 }
 
-fn standard_is_eof(stdin: &Mutex<&mut (dyn BufRead + Send)>) -> io::Result<bool> {
-    let mut stdin = stdin
-        .lock()
-        .map_err(|_poisoned| io::Error::other("stdin lock was poisoned"))?;
+fn standard_is_eof(stdin: &mut (dyn BufRead + Send)) -> io::Result<bool> {
     Ok(stdin.fill_buf()?.is_empty())
 }
 
@@ -581,8 +565,8 @@ fn write_standard(
     buffering: Buffering,
     pending: &mut Vec<u8>,
     bytes: &[u8],
-    stdout: &Mutex<&mut (dyn Write + Send)>,
-    stderr: &Mutex<&mut (dyn Write + Send)>,
+    stdout: &mut (dyn Write + Send),
+    stderr: &mut (dyn Write + Send),
 ) -> io::Result<()> {
     pending.extend_from_slice(bytes);
     if buffering.flushes(pending)? {
@@ -594,8 +578,8 @@ fn write_standard(
 fn flush_standard(
     stream: StandardOutput,
     pending: &mut Vec<u8>,
-    stdout: &Mutex<&mut (dyn Write + Send)>,
-    stderr: &Mutex<&mut (dyn Write + Send)>,
+    stdout: &mut (dyn Write + Send),
+    stderr: &mut (dyn Write + Send),
 ) -> io::Result<()> {
     match stream {
         StandardOutput::Stdout => flush_locked_standard(pending, stdout),
@@ -603,13 +587,7 @@ fn flush_standard(
     }
 }
 
-fn flush_locked_standard(
-    pending: &mut Vec<u8>,
-    target: &Mutex<&mut (dyn Write + Send)>,
-) -> io::Result<()> {
-    let mut target = target
-        .lock()
-        .map_err(|_poisoned| io::Error::other("standard stream lock was poisoned"))?;
+fn flush_locked_standard(pending: &mut Vec<u8>, target: &mut (dyn Write + Send)) -> io::Result<()> {
     target.write_all(pending)?;
     pending.clear();
     target.flush()

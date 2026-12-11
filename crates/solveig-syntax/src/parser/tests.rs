@@ -76,6 +76,73 @@ fn parser_emits_error_event_and_node_during_recovery() {
 }
 
 #[test]
+fn syntax_nesting_limit_accepts_the_documented_boundary() {
+    let source = nested_expression_source(MAX_SYNTAX_NESTING - 1);
+    let (tree, diagnostics) =
+        parse_cst(FileId(0), &source).expect("boundary nesting fixture should lex");
+
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    assert_eq!(tree.reconstruct_text(&source), source);
+}
+
+#[test]
+fn syntax_nesting_limit_rejects_all_recursive_source_categories() {
+    let nested = |prefix: &str, atom: &str, suffix: &str| {
+        format!(
+            "{prefix}{}{atom}{}{suffix}",
+            "(".repeat(MAX_SYNTAX_NESTING),
+            ")".repeat(MAX_SYNTAX_NESTING)
+        )
+    };
+    let sources = [
+        ("expression", nested("main = ", "1", "\n")),
+        ("type", nested("main : ", "Int", "\nmain = 1\n")),
+        ("pattern", nested("main ", "value", " = value\n")),
+    ];
+
+    for (category, source) in sources {
+        let (tree, diagnostics) =
+            parse_cst(FileId(0), &source).expect("over-limit nesting fixture should lex");
+
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == "PAR0001" && diagnostic.labels.iter().any(|label| {
+                    label.message
+                        == format!(
+                            "syntax nesting exceeds the supported maximum of {MAX_SYNTAX_NESTING}"
+                        )
+                })
+            }),
+            "{category} did not report the nesting limit: {diagnostics:#?}"
+        );
+        assert_eq!(tree.reconstruct_text(&source), source);
+    }
+}
+
+#[test]
+fn twenty_thousand_parentheses_return_a_bounded_diagnostic() {
+    let source = nested_expression_source(20_000);
+    let (tree, diagnostics) =
+        parse_cst(FileId(0), &source).expect("adversarial nesting fixture should lex");
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0].code, "PAR0001");
+    assert_eq!(
+        diagnostics[0].labels[0].message,
+        format!("syntax nesting exceeds the supported maximum of {MAX_SYNTAX_NESTING}")
+    );
+    assert_eq!(tree.reconstruct_text(&source), source);
+}
+
+fn nested_expression_source(parentheses: usize) -> String {
+    format!(
+        "main = {}1{}\n",
+        "(".repeat(parentheses),
+        ")".repeat(parentheses)
+    )
+}
+
+#[test]
 fn module_header_groups_retain_flexible_source_order() {
     let source = "import alpha\n\
                   export (main)\n\

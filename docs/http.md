@@ -167,8 +167,9 @@ does not itself consume transport work, so wrap the whole action with
 
 HTTP uses the existing blocking IO machinery, so a waiting request does not
 stall other runnable Solveig threads. A system call already executing in the
-host cannot always be interrupted immediately; cleanup waits for it to finish
-or reach the request deadline. Keep request deadlines finite.
+host cannot always be interrupted immediately. Cancellation stops the Solveig
+caller from waiting and safely isolates the owned worker; the positive request
+deadline still bounds the expected host return. Keep request deadlines finite.
 
 HTTPS uses Rustls with platform certificate verification. There is no API for
 disabling verification. `HttpError` distinguishes validation, transport, TLS,

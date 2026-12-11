@@ -5,7 +5,7 @@ use super::*;
 use crate::builtins::{self, VmCtx};
 use crate::bytecode::{BytecodeProgram, ChunkKind};
 use crate::heap::{BoundPrefix, HeapObject, PayloadRef, PayloadStore};
-use crate::values::{Continuation, ObjId, Value};
+use crate::values::{Continuation, Value};
 
 impl Interpreter<'_> {
     #[inline(always)]
@@ -15,28 +15,28 @@ impl Interpreter<'_> {
 
     #[inline(always)]
     pub(super) fn pop(&mut self) -> Value {
-        // SAFETY: The bytecode emitter only emits pop-consuming instructions
-        // after their operands have been pushed in the same stack frame.
-        unsafe { self.stack.pop().unwrap_unchecked() }
+        self.stack
+            .pop()
+            .unwrap_or_else(|| solveig_base::ice!("verified bytecode exhausted the VM stack"))
     }
 
     #[inline(always)]
-    pub(super) fn pop_int(&mut self) -> i64 {
+    pub(super) fn pop_int(&mut self) -> Result<i64, RuntimeError> {
         match self.pop() {
-            Value::Int(n) => n,
-            // SAFETY: Integer bytecode ops are emitted only after type checking
-            // and lowering have proved both operands are Int.
-            _ => unsafe { std::hint::unreachable_unchecked() },
+            Value::Int(n) => Ok(n),
+            value => Err(RuntimeError::invalid_bytecode_value(format!(
+                "integer operation received {value:?}"
+            ))),
         }
     }
 
     #[inline(always)]
-    pub(super) fn load_int(&self, slot: u16) -> i64 {
+    pub(super) fn load_int(&self, slot: u16) -> Result<i64, RuntimeError> {
         match self.load(slot) {
-            Value::Int(n) => n,
-            // SAFETY: Integer superinstructions are emitted only after type
-            // checking and lowering have proved the local operand is Int.
-            _ => unsafe { std::hint::unreachable_unchecked() },
+            Value::Int(n) => Ok(n),
+            value => Err(RuntimeError::invalid_bytecode_value(format!(
+                "integer operation loaded {value:?} from local {slot}"
+            ))),
         }
     }
 
@@ -57,19 +57,20 @@ impl Interpreter<'_> {
 
     #[inline(always)]
     pub(super) fn load(&self, slot: u16) -> Value {
-        // SAFETY: `ensure_slots` sizes the current frame before execution, and
-        // bytecode local slots are allocated by ChunkBuilder for that frame.
-        unsafe { *self.stack.get_unchecked(self.frame_base + slot as usize) }
+        *self
+            .stack
+            .get(self.frame_base + slot as usize)
+            .unwrap_or_else(|| solveig_base::ice!("verified local slot escaped its VM frame"))
     }
 
     #[inline(always)]
     pub(super) fn store(&mut self, slot: u16, val: Value) {
         let index = self.frame_base + slot as usize;
-        // SAFETY: `ensure_slots` sizes the current frame before execution, and
-        // bytecode local slots are allocated by ChunkBuilder for that frame.
-        unsafe {
-            *self.stack.get_unchecked_mut(index) = val;
-        }
+        *self
+            .stack
+            .get_mut(index)
+            .unwrap_or_else(|| solveig_base::ice!("verified local slot escaped its VM frame")) =
+            val;
     }
 
     #[inline(always)]
@@ -315,250 +316,6 @@ impl Interpreter<'_> {
         callee
     }
 
-    pub(super) fn invoke_value(
-        &mut self,
-        program: &BytecodeProgram,
-        mode: InvokeMode,
-        callee: Value,
-        arg_count: usize,
-    ) -> Option<Value> {
-        match callee {
-            Value::CtorFn { tag, arity } => {
-                Some(self.apply_constructor(None, tag, arity, PayloadStore::empty(), arg_count))
-            }
-
-            Value::FunctionRef { chunk, arity } => {
-                let chunk_id = chunk as usize;
-                let arity = arity as usize;
-
-                if arg_count == arity {
-                    self.enter_known_function(program, mode, chunk_id, arg_count);
-                    None
-                } else if arg_count < arity {
-                    self.safe_point();
-                    let applied_args = self.pop_payload(arg_count);
-
-                    Some(self.alloc_heap(HeapObject::PartialApp {
-                        chunk: chunk_id,
-                        captures: PayloadStore::empty(),
-                        applied_args,
-                    }))
-                } else {
-                    solveig_base::ice!(
-                        "over-application of function reference (arity {arity}, got {arg_count})"
-                    );
-                }
-            }
-
-            Value::Obj(id) => {
-                let checkpoint = self.temporary_roots.len();
-                self.temporary_roots.push(Value::Obj(id));
-                self.safe_point();
-                let Some(rooted_callee) = self.temporary_roots.get(checkpoint).copied() else {
-                    solveig_base::ice!("rooted heap callee disappeared");
-                };
-                let Value::Obj(id) = rooted_callee else {
-                    solveig_base::ice!("heap callee root changed value kind during collection");
-                };
-                let result = self.invoke_heap_object(program, mode, id, arg_count);
-                self.temporary_roots.truncate(checkpoint);
-                result
-            }
-
-            _ => solveig_base::ice!(
-                "cannot {}call {:?}",
-                if matches!(mode, InvokeMode::TailCall) {
-                    "tail-"
-                } else {
-                    ""
-                },
-                callee
-            ),
-        }
-    }
-
-    pub(super) fn invoke_heap_object(
-        &mut self,
-        program: &BytecodeProgram,
-        mode: InvokeMode,
-        id: ObjId,
-        arg_count: usize,
-    ) -> Option<Value> {
-        match self.heap.get(id) {
-            HeapObject::Closure { chunk, captures } => {
-                let chunk = *chunk;
-                let captures = *captures;
-                let arity = chunk_arity(program, chunk);
-
-                if arg_count == arity {
-                    self.enter_function(
-                        program,
-                        mode,
-                        chunk,
-                        BoundPrefix {
-                            owner: Some(id),
-                            captures,
-                            applied_args: PayloadStore::empty(),
-                        },
-                        arg_count,
-                    );
-                    None
-                } else if arg_count < arity {
-                    let applied_args = self.pop_payload(arg_count);
-                    let captures = self.heap.clone_payload(id, captures);
-
-                    Some(self.alloc_heap(HeapObject::PartialApp {
-                        chunk,
-                        captures,
-                        applied_args,
-                    }))
-                } else {
-                    solveig_base::ice!(
-                        "over-application of closure (arity {arity}, got {arg_count})"
-                    );
-                }
-            }
-
-            HeapObject::PartialApp {
-                chunk,
-                captures,
-                applied_args,
-            } => {
-                let chunk = *chunk;
-                let captures = *captures;
-                let applied_args = *applied_args;
-                let arity = chunk_arity(program, chunk);
-                let total = applied_args.len() + arg_count;
-
-                if total == arity {
-                    self.enter_function(
-                        program,
-                        mode,
-                        chunk,
-                        BoundPrefix {
-                            owner: Some(id),
-                            captures,
-                            applied_args,
-                        },
-                        arg_count,
-                    );
-                    None
-                } else if total < arity {
-                    let captures = self.heap.clone_payload(id, captures);
-                    let applied_args = self.heap.alloc_concat_payload_and_stack_tail(
-                        Some(id),
-                        applied_args,
-                        &mut self.process.stack,
-                        arg_count,
-                    );
-
-                    Some(self.alloc_heap(HeapObject::PartialApp {
-                        chunk,
-                        captures,
-                        applied_args,
-                    }))
-                } else {
-                    solveig_base::ice!("over-application of partial (arity {arity}, got {total})");
-                }
-            }
-
-            HeapObject::PartialCtor {
-                tag,
-                arity,
-                applied_args,
-            } => Some(self.apply_constructor(Some(id), *tag, *arity, *applied_args, arg_count)),
-
-            HeapObject::Data0 { tag }
-            | HeapObject::Data1 { tag, .. }
-            | HeapObject::Data2 { tag, .. }
-            | HeapObject::DataN { tag, .. } => {
-                solveig_base::ice!("cannot apply saturated constructor tag {tag}");
-            }
-
-            HeapObject::Str { .. } => {
-                solveig_base::ice!("heap string reached callable-object invocation");
-            }
-
-            HeapObject::Bytes { .. } => {
-                solveig_base::ice!("heap bytes reached callable-object invocation");
-            }
-
-            HeapObject::BigInt { .. } => {
-                solveig_base::ice!("heap BigInt reached callable-object invocation");
-            }
-
-            HeapObject::IoAction(_) => {
-                solveig_base::ice!("IO action reached callable-object invocation");
-            }
-            HeapObject::Chan(_) => {
-                solveig_base::ice!("channel reached callable-object invocation");
-            }
-            HeapObject::Forwarded(_) => {
-                solveig_base::ice!("forwarding entry reached callable-object invocation");
-            }
-        }
-    }
-
-    pub(super) fn apply_constructor(
-        &mut self,
-        owner: Option<ObjId>,
-        tag: u16,
-        arity: u16,
-        existing: PayloadRef,
-        n_new: usize,
-    ) -> Value {
-        self.safe_point();
-        let total = existing.len() + n_new;
-
-        if total == arity as usize {
-            if existing.is_empty() {
-                return match n_new {
-                    0 => self.alloc_heap(HeapObject::Data0 { tag }),
-                    1 => {
-                        let field = self.pop();
-                        self.alloc_heap(HeapObject::Data1 { tag, field })
-                    }
-                    2 => {
-                        let field1 = self.pop();
-                        let field0 = self.pop();
-                        self.alloc_heap(HeapObject::Data2 {
-                            tag,
-                            field0,
-                            field1,
-                        })
-                    }
-                    _ => {
-                        let fields = self.pop_payload(n_new);
-                        self.alloc_heap(HeapObject::DataN { tag, fields })
-                    }
-                };
-            }
-
-            let fields = self.heap.alloc_concat_payload_and_stack_tail(
-                owner,
-                existing,
-                &mut self.process.stack,
-                n_new,
-            );
-            self.alloc_heap(HeapObject::DataN { tag, fields })
-        } else if total < arity as usize {
-            let applied_args = self.heap.alloc_concat_payload_and_stack_tail(
-                owner,
-                existing,
-                &mut self.process.stack,
-                n_new,
-            );
-
-            self.alloc_heap(HeapObject::PartialCtor {
-                tag,
-                arity,
-                applied_args,
-            })
-        } else {
-            solveig_base::ice!("over-applied constructor tag {tag}");
-        }
-    }
-
     pub(super) fn call_builtin(
         &mut self,
         id: solveig_ast::ast::BuiltinId,
@@ -611,7 +368,7 @@ impl Interpreter<'_> {
         };
         self.temporary_roots.truncate(checkpoint);
 
-        match self.invoke_value(program, InvokeMode::HaltCall, callee, args.len()) {
+        match self.invoke_value(program, InvokeMode::HaltCall, callee, args.len())? {
             Some(value) => Ok(value),
             None if self.reductions_left == 0 => Err(StepOutcome::Yielded),
             None => self.dispatch(program),
@@ -721,7 +478,7 @@ fn chunk_function_shape(program: &BytecodeProgram, chunk_id: usize) -> (usize, u
     }
 }
 
-fn chunk_arity(program: &BytecodeProgram, chunk_id: usize) -> usize {
+pub(super) fn chunk_arity(program: &BytecodeProgram, chunk_id: usize) -> usize {
     let (_, arity) = chunk_function_shape(program, chunk_id);
     arity
 }

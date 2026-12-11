@@ -4,7 +4,7 @@ Release Radar spends far more time waiting for responses than decoding them.
 Log Audit has a producer, several file workers, and a collector that must stay
 live together. Concurrency lets both applications make progress while one part
 waits for timers, files, sockets, channels, or another task. Solveig runs
-lightweight language threads on its VM and moves blocking I/O to bounded host
+lightweight language threads on its VM and moves blocking I/O to finite host
 boundaries so another runnable language thread can continue.
 
 Concurrency is not the same as parallel CPU execution. Its most immediate
@@ -21,9 +21,9 @@ A Solveig green thread is a suspended language computation, not an operating
 system thread. The VM keeps a value stack, continuation stack, current
 instruction, and interruption state for each green thread. One scheduler OS
 thread executes Solveig bytecode from a FIFO run queue. Blocking file and DNS
-work goes to a bounded worker pool, while readiness-driven sockets are owned by
-the networking event loop. Those host threads return owned data; they never
-evaluate Solveig code or inspect VM values.
+work goes to a finite owned worker pool, while readiness-driven sockets are
+owned by the networking event loop. Those host threads return owned data; they
+never evaluate Solveig code or inspect VM values.
 
 This gives four important consequences:
 
@@ -535,7 +535,7 @@ they differ.
 ## Recap
 
 - Solveig schedules green threads on one bytecode-executing OS thread.
-- Supported blocking IO suspends the green thread through bounded host
+- Supported blocking IO suspends the green thread through finite owned host
   machinery; it does not freeze the scheduler.
 - Structured combinators cancel and join children before returning.
 - Worker and queue bounds are correctness and resource policies.

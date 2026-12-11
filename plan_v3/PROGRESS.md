@@ -9695,3 +9695,59 @@ design the REPL evaluation model, or promote one specific Backlog item. The
 existing recommended Backlog candidate remains profiling implicit-library
 checking, whole-program merge/lowering, and cache invalidation before selecting
 any compiler caching or incremental framework.
+
+### 2026-12-11 — HARDEN-003 GUARANTEED IO CANCELLATION AND SHUTDOWN DONE
+
+Did: Reworked the host-IO boundary so completed, failed, interrupted, and
+explicitly exited `main` outcomes all interrupt and drain structured sibling
+threads without waiting indefinitely for an abandoned blocking host call. The
+streaming embedding API now transfers ownership of its input and output
+streams. Independent input, stdout, and stderr workers prevent a blocked
+terminal read from monopolizing ordered output, while four finite general
+workers own filesystem, DNS, entropy, HTTP, and handle state and can be safely
+detached when a platform call has no cancellation primitive. Idle workers get
+one shared bounded shutdown grace period for flushing.
+
+Preserved stronger resource protocols instead of weakening them: strict
+process work remains on a scoped worker with explicit cancellation and
+unconditional direct-child termination/reaping; streaming processes keep their
+manager-and-pipe cleanup; sockets and TLS retain exact readiness-registration
+cancellation; streaming HTTP upload resources retain explicit shutdown and
+join. Decision #180 documents the cancellation, boundedness, or safe-isolation
+contract for every IO request family. ARCHITECTURE, TYPE_REGISTRY, VM/IO/error,
+HTTP, standard-library, concurrency, and tutorial documentation now describe
+the implemented topology and its portability boundary.
+
+Added two hermetic regressions. The VM-level gated reader proves that a child
+which has actually entered a never-returning host read cannot block main's
+output or runtime return. The comprehensive language-level test proves the same
+contract through real `spawn`, `readLine`, `sleep`, and `printLine` code. Both
+release their artificial reader only after observing runtime completion, so
+the tests cannot pass through an EOF race.
+
+Evidence: normal VM tests pass (`cargo test -p solveig-vm`: 67 active, one
+child fixture ignored); the release verifier passes (`cargo test --release -p
+solveig-vm bytecode::verify::tests`: 7); VM GC stress passes
+(`SOLVEIG_GC_STRESS=1 cargo test -p solveig-vm`: 67 active, one ignored). The
+authoritative complete gate passes on the final implementation tree (`cargo
+xtask test all`): conformance=5/5, comprehensive integration=164/164 including
+the blocked-input regression and HTTP/TLS/process cleanup coverage, VM=67
+active, plus every workspace unit and doc target. Rust formatting passes
+(`cargo fmt --all -- --check`); repository-wide Clippy passes with warnings
+denied (`cargo clippy --workspace --all-targets --all-features -- -D
+warnings`); `git diff --check` passes; no `.snap.new` exists. Benchmarks were
+not run because no performance claim is made. No commit was made.
+
+Architecture/registry/library audit: Decision #180 records uniquely owned host
+streams, the finite eight-worker topology, request-to-worker association, and
+terminal-outcome shutdown. TYPE_REGISTRY.md owns the corresponding runtime and
+handle representations. No dependency was added, so LIBRARIES.md is unchanged.
+The implementation reuses the existing scheduler, interruption machinery,
+request table, socket event loop, process managers, HTTP agent, and error
+model; it adds no duplicate timer or scheduler, unbounded per-request thread
+creation, shared VM ownership, or global mutable generator.
+
+Next: HARDEN-004 — Process lifecycle and scheduler memory reclamation. Replace
+large eager process capacities with measured/lazy storage, reclaim terminal
+execution state, make identity reuse safe, bound scheduler resources with
+structured defects, and add spawn/finish retention regressions.

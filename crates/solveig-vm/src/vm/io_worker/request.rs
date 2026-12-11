@@ -198,6 +198,8 @@ pub(in crate::vm) enum TlsFailure {
 }
 
 pub(super) enum IoWork {
+    Shutdown,
+    ReportError(String),
     CloseHttp(HandleId),
     Request {
         id: RequestId,
