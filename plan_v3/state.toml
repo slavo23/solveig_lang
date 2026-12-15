@@ -1,6 +1,6 @@
 schema = 1
-active_task = "HARDEN-004"
-last_completed = "HARDEN-003"
+active_task = "HARDEN-005"
+last_completed = "HARDEN-004"
 
 [[tasks]]
 id = "WORKFLOW-001"
@@ -73,7 +73,7 @@ owner_gates = []
 [[tasks]]
 id = "HARDEN-004"
 title = "Process lifecycle and scheduler memory reclamation"
-status = "active"
+status = "completed"
 priority = 600
 authority = "autonomous"
 validation = "vm-runtime"
@@ -90,7 +90,7 @@ owner_gates = []
 [[tasks]]
 id = "HARDEN-005"
 title = "Total runtime resource accounting"
-status = "ready"
+status = "active"
 priority = 500
 authority = "autonomous"
 validation = "vm-runtime"

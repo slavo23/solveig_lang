@@ -14,7 +14,7 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Char(char),
-    ThreadId(u32),
+    ThreadId(u64),
     SocketId(u32),
     HandleId(u32),
     ChildProcessId(u32),
@@ -47,8 +47,8 @@ impl PartialEq for Value {
             (Value::Int(lhs), Value::Int(rhs)) => lhs == rhs,
             (Value::Float(lhs), Value::Float(rhs)) => lhs.to_bits() == rhs.to_bits(),
             (Value::Char(lhs), Value::Char(rhs)) => lhs == rhs,
-            (Value::ThreadId(lhs), Value::ThreadId(rhs))
-            | (Value::SocketId(lhs), Value::SocketId(rhs))
+            (Value::ThreadId(lhs), Value::ThreadId(rhs)) => lhs == rhs,
+            (Value::SocketId(lhs), Value::SocketId(rhs))
             | (Value::HandleId(lhs), Value::HandleId(rhs))
             | (Value::ChildProcessId(lhs), Value::ChildProcessId(rhs)) => lhs == rhs,
             (Value::StdGen(lhs), Value::StdGen(rhs)) => lhs == rhs,
@@ -88,10 +88,8 @@ impl Hash for Value {
             Value::Int(value) => value.hash(state),
             Value::Float(value) => value.to_bits().hash(state),
             Value::Char(value) => value.hash(state),
-            Value::ThreadId(value)
-            | Value::SocketId(value)
-            | Value::HandleId(value)
-            | Value::ChildProcessId(value) => {
+            Value::ThreadId(value) => value.hash(state),
+            Value::SocketId(value) | Value::HandleId(value) | Value::ChildProcessId(value) => {
                 value.hash(state);
             }
             Value::StdGen(value) => value.hash(state),

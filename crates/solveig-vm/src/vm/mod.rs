@@ -8,7 +8,6 @@ use crate::display::DisplayValue;
 use crate::heap::{ChanId, Heap, HeapObject};
 use crate::random::RandomSeeder;
 use crate::values::{BoolCache, Continuation, NullaryCtorCache, Value};
-use la_arena::{Arena, Idx, RawIdx};
 use solveig_ast::ast::CtorRuntimeInfo;
 use solveig_base::FxHashMap;
 use solveig_lower::closure_ir::CCProgram;
@@ -34,6 +33,7 @@ mod io_resume;
 mod io_unwind;
 mod io_values;
 mod io_worker;
+mod process;
 mod scheduler;
 mod socket;
 #[cfg(test)]
@@ -41,7 +41,9 @@ mod tests;
 mod timer;
 
 use io_worker::{IoResult, IoSubsystem};
-use scheduler::evaluate_entry;
+pub use process::ProcessId;
+use process::ProcessTable;
+use scheduler::{evaluate_entry, process_is_terminal};
 #[cfg(test)]
 use scheduler::{perform_process_io, run};
 pub use timer::Deadline;
@@ -50,6 +52,8 @@ use timer::TimerQueue;
 const DEFAULT_REDUCTIONS: u32 = 4_096;
 const DEFAULT_STACK_LIMIT: usize = 16_777_216;
 const DEFAULT_HEAP_LIMIT: usize = 4_194_304;
+const DEFAULT_PROCESS_LIMIT: usize = 65_536;
+const DEFAULT_SCHEDULER_MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 
 struct CapturedStream(mpsc::Sender<Vec<u8>>);
 
@@ -81,9 +85,6 @@ impl Write for CapturedStream {
         Ok(())
     }
 }
-/// Identifies one process in a runtime's process arena.
-pub type ProcessId = Idx<Process>;
-
 /// One green thread's instruction position and private execution stacks.
 pub struct Process {
     pub id: ProcessId,
@@ -122,7 +123,7 @@ pub struct Runtime {
     evaluated_globals: Vec<Value>,
     nullary_ctors: NullaryCtorCache,
     bools: BoolCache,
-    processes: Arena<Process>,
+    processes: ProcessTable,
     run_queue: VecDeque<ProcessId>,
     io: IoSubsystem,
     channel_waiters: FxHashMap<ChanId, ChannelWaiters>,
@@ -131,6 +132,8 @@ pub struct Runtime {
     reduction_budget: u32,
     stack_limit: usize,
     heap_limit: usize,
+    process_limit: usize,
+    scheduler_memory_limit: usize,
 }
 
 enum GlobalSlot {
@@ -260,7 +263,7 @@ pub(crate) struct Interpreter<'a> {
     evaluated_globals: &'a mut [Value],
     pub(crate) nullary_ctors: &'a mut NullaryCtorCache,
     pub(crate) bools: &'a mut BoolCache,
-    inactive_processes: &'a mut Arena<Process>,
+    inactive_processes: &'a mut ProcessTable,
     run_queue: &'a mut VecDeque<ProcessId>,
     io: &'a mut IoSubsystem,
     channel_waiters: &'a mut FxHashMap<ChanId, ChannelWaiters>,
@@ -269,6 +272,8 @@ pub(crate) struct Interpreter<'a> {
     reduction_budget: u32,
     stack_limit: usize,
     heap_limit: usize,
+    process_limit: usize,
+    scheduler_memory_limit: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,28 +290,6 @@ impl Process {
             chunk: 0,
             pc: 0,
             frame_base: 0,
-            stack: Vec::with_capacity(4096),
-            continuations: Vec::with_capacity(512),
-            binding_buffer: Vec::with_capacity(8),
-            temporary_roots: Vec::with_capacity(8),
-            io_current: None,
-            io_result: None,
-            channel_result: None,
-            timer_result: None,
-            pending_defect: None,
-            interrupted: None,
-            mask_depth: 0,
-            status: ProcStatus::Runnable,
-            reductions_left: reduction_budget,
-        }
-    }
-
-    fn placeholder(id: ProcessId) -> Self {
-        Self {
-            id,
-            chunk: 0,
-            pc: 0,
-            frame_base: 0,
             stack: Vec::new(),
             continuations: Vec::new(),
             binding_buffer: Vec::new(),
@@ -318,8 +301,8 @@ impl Process {
             pending_defect: None,
             interrupted: None,
             mask_depth: 0,
-            status: ProcStatus::Running,
-            reductions_left: 0,
+            status: ProcStatus::Runnable,
+            reductions_left: reduction_budget,
         }
     }
 
@@ -382,6 +365,27 @@ impl Process {
                 | Continuation::IoRestoreExit { .. } => None,
             }
         }))
+    }
+
+    fn retained_execution_bytes(&self) -> usize {
+        self.stack
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Value>())
+            .saturating_add(
+                self.continuations
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Continuation>()),
+            )
+            .saturating_add(
+                self.binding_buffer
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Value>()),
+            )
+            .saturating_add(
+                self.temporary_roots
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Value>()),
+            )
     }
 }
 
@@ -471,7 +475,7 @@ impl Runtime {
                 true_val: Value::Unit,
                 false_val: Value::Unit,
             },
-            processes: Arena::new(),
+            processes: ProcessTable::new(),
             run_queue: VecDeque::new(),
             io,
             channel_waiters: FxHashMap::default(),
@@ -480,6 +484,11 @@ impl Runtime {
             reduction_budget,
             stack_limit: runtime_limit_from_env("SOLVEIG_STACK_LIMIT", DEFAULT_STACK_LIMIT),
             heap_limit: runtime_limit_from_env("SOLVEIG_HEAP_LIMIT", DEFAULT_HEAP_LIMIT),
+            process_limit: runtime_limit_from_env("SOLVEIG_PROCESS_LIMIT", DEFAULT_PROCESS_LIMIT),
+            scheduler_memory_limit: runtime_limit_from_env(
+                "SOLVEIG_SCHEDULER_MEMORY_LIMIT",
+                DEFAULT_SCHEDULER_MEMORY_LIMIT,
+            ),
         };
         runtime.init_nullary();
         runtime
@@ -513,12 +522,40 @@ impl Runtime {
     }
 
     fn take_process(&mut self, id: ProcessId) -> Process {
-        std::mem::replace(&mut self.processes[id], Process::placeholder(id))
+        self.processes.take(id)
     }
 
     fn restore_process(&mut self, process: Process) {
-        let id = process.id;
-        self.processes[id] = process;
+        self.processes.restore(process);
+    }
+
+    fn retire_process(&mut self, id: ProcessId) {
+        let process = self.processes.remove(id);
+        if !process_is_terminal(&process.status) {
+            solveig_base::ice!("attempted to retire a live process")
+        }
+    }
+
+    fn reclaim_terminal_processes_except(&mut self, preserve: ProcessId) {
+        let retired = self
+            .processes
+            .iter()
+            .filter_map(|(id, process)| {
+                (id != preserve && process_is_terminal(&process.status)).then_some(id)
+            })
+            .collect::<Vec<_>>();
+        for id in retired {
+            self.retire_process(id);
+        }
+    }
+
+    #[cfg(test)]
+    fn scheduler_retained_bytes(&self) -> usize {
+        self.processes.retained_bytes().saturating_add(
+            self.run_queue
+                .capacity()
+                .saturating_mul(std::mem::size_of::<ProcessId>()),
+        )
     }
 
     fn record_process_outcome(&mut self, process: &mut Process, outcome: &StepOutcome) {
@@ -565,7 +602,7 @@ impl Runtime {
                 *slot = GlobalSlot::Failed(error.clone());
 
                 for waiter_id in waiters {
-                    let waiter = &mut self.processes[waiter_id];
+                    let waiter = self.processes.require_mut(waiter_id);
                     if waiter.status != ProcStatus::Blocked(BlockReason::Blackhole(global_index)) {
                         solveig_base::ice!(
                             "global blackhole waiter has a mismatched process status"
@@ -611,6 +648,8 @@ impl<'a> Interpreter<'a> {
             reduction_budget,
             stack_limit,
             heap_limit,
+            process_limit,
+            scheduler_memory_limit,
         } = runtime;
         Self {
             process,
@@ -630,27 +669,20 @@ impl<'a> Interpreter<'a> {
             reduction_budget: *reduction_budget,
             stack_limit: *stack_limit,
             heap_limit: *heap_limit,
+            process_limit: *process_limit,
+            scheduler_memory_limit: *scheduler_memory_limit,
         }
     }
 }
 
 fn allocate_process_in(
-    processes: &mut Arena<Process>,
+    processes: &mut ProcessTable,
     run_queue: &mut VecDeque<ProcessId>,
     reduction_budget: u32,
     io_action: Option<Value>,
     mask_depth: u32,
 ) -> ProcessId {
-    let raw = u32::try_from(processes.len())
-        .unwrap_or_else(|_| solveig_base::ice!("process arena exhausted u32 identities"));
-    let id = ProcessId::from_raw(RawIdx::from(raw));
-    let mut process = Process::new(id, reduction_budget);
-    process.io_current = io_action;
-    process.mask_depth = mask_depth;
-    let allocated = processes.alloc(process);
-    if allocated != id {
-        solveig_base::ice!("process arena returned a non-sequential identity");
-    }
+    let id = processes.allocate(reduction_budget, io_action, mask_depth);
     run_queue.push_back(id);
     id
 }
@@ -773,6 +805,8 @@ pub(crate) enum DefectKind {
     IntegerOverflow,
     StackExhausted,
     HeapExhausted,
+    ProcessExhausted,
+    SchedulerExhausted,
 }
 
 impl RuntimeError {
@@ -823,6 +857,8 @@ impl RuntimeError {
             DefectKind::IntegerOverflow => "uncaught defect: IntegerOverflow".to_string(),
             DefectKind::StackExhausted => "uncaught defect: StackExhausted".to_string(),
             DefectKind::HeapExhausted => "uncaught defect: HeapExhausted".to_string(),
+            DefectKind::ProcessExhausted => "uncaught defect: ProcessExhausted".to_string(),
+            DefectKind::SchedulerExhausted => "uncaught defect: SchedulerExhausted".to_string(),
         };
         Self {
             code: 4,

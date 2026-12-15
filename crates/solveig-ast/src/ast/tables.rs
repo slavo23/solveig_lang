@@ -343,6 +343,8 @@ pub fn runtime_ctor_role(names: &Names, ctor: CtorId) -> CtorRuntimeRole {
         PRELUDE_DEFECT_INTEGER_OVERFLOW_NAME => CtorRuntimeRole::PreludeDefectIntegerOverflow,
         PRELUDE_DEFECT_STACK_EXHAUSTED_NAME => CtorRuntimeRole::PreludeDefectStackExhausted,
         PRELUDE_DEFECT_HEAP_EXHAUSTED_NAME => CtorRuntimeRole::PreludeDefectHeapExhausted,
+        PRELUDE_DEFECT_PROCESS_EXHAUSTED_NAME => CtorRuntimeRole::PreludeDefectProcessExhausted,
+        PRELUDE_DEFECT_SCHEDULER_EXHAUSTED_NAME => CtorRuntimeRole::PreludeDefectSchedulerExhausted,
         _ => CtorRuntimeRole::Ordinary,
     }
 }
@@ -599,6 +601,8 @@ pub enum CtorRuntimeRole {
     PreludeDefectIntegerOverflow,
     PreludeDefectStackExhausted,
     PreludeDefectHeapExhausted,
+    PreludeDefectProcessExhausted,
+    PreludeDefectSchedulerExhausted,
 }
 
 #[derive(Clone, Debug, PartialEq)]

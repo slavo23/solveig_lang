@@ -150,6 +150,10 @@ space. No callback or polling loop is needed.
 
 `killThread : ThreadId -> Task ()` requests interruption and returns without
 waiting for delivery. Killing an unknown or already completed thread succeeds.
+A `ThreadId` is a stable runtime-local identity, not a reusable scheduler slot,
+so an old id can never interrupt a newer thread that happened to reuse its
+storage.
+
 A runnable target accepts the request at its next safe point. A target blocked
 on a channel, timer, global thunk, host IO request, or socket has that exact
 registration removed or cancelled before it is made runnable to unwind.
@@ -157,6 +161,14 @@ registration removed or cancelled before it is made runnable to unwind.
 Interruption is distinct from both typed errors and defects. `catchError` and
 `catchDefect` do not consume it. Unwinding runs installed `finally` cleanup and
 then retires the target process.
+
+Fresh threads reserve no large stack or continuation buffers. Those vectors
+grow on demand and are released when the scheduler handles a terminal child;
+the small storage slot can then be reused under a new, monotonic identity.
+`spawn` may raise `ProcessExhausted` or `SchedulerExhausted` before creating a
+child when its configured admission limits are reached. Install `catchDefect`
+around a spawning boundary if the application has a deliberate overload
+policy; structured combinators otherwise propagate the defect normally.
 
 `mask : forall e a. IO e a -> IO e a` defers interruption while its action is
 runnable. Masks are scoped and nest by depth. Returning, failing, defecting, or

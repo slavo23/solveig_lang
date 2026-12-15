@@ -93,6 +93,8 @@ data Defect =
   | IntegerOverflow
   | StackExhausted
   | HeapExhausted
+  | ProcessExhausted
+  | SchedulerExhausted
 ```
 
 Defect handling, cleanup, masking, and structured concurrency are explicit in

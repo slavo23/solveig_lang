@@ -141,6 +141,10 @@ data Defect =
     StackExhausted
     | -- | The runtime exceeded the managed heap-object limit.
     HeapExhausted
+    | -- | Spawning would exceed the runtime's live-process limit.
+    ProcessExhausted
+    | -- | Spawning would exceed the runtime's scheduler-storage limit.
+    SchedulerExhausted
 
 -- | An IO action that can fail while interacting with the outside world.
 type Task a = IO IOError a

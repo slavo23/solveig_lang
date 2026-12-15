@@ -8,6 +8,8 @@ reportDefect defect =
         | IntegerOverflow => printLine "integer-overflow"
         | StackExhausted => printLine "stack-exhausted"
         | HeapExhausted => printLine "heap-exhausted"
+        | ProcessExhausted => printLine "process-exhausted"
+        | SchedulerExhausted => printLine "scheduler-exhausted"
 
 reportTypedError : IOError -> Task ()
 reportTypedError ioError = printLine "typed-error"

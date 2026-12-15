@@ -271,7 +271,13 @@ impl Interpreter<'_> {
                     return self.block_on_io(IoRequest::CloseProcess(process));
                 }
                 IoAction::Spawn { action } => {
-                    let thread_id = self.spawn_io_process(action);
+                    let thread_id = match self.spawn_io_process(action) {
+                        Ok(thread_id) => thread_id,
+                        Err(error) => {
+                            self.resume_io_defect(program, error)?;
+                            continue;
+                        }
+                    };
                     if let Some(value) = self.resume_io_value(program, thread_id)? {
                         return Ok(value);
                     }

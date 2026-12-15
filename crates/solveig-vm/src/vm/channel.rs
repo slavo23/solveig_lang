@@ -184,7 +184,7 @@ impl Interpreter<'_> {
     }
 
     fn wake_channel_process(&mut self, process_id: ProcessId, id: ChanId, result: ChannelResult) {
-        let process = &mut self.inactive_processes[process_id];
+        let process = self.inactive_processes.require_mut(process_id);
         if process.status != ProcStatus::Blocked(BlockReason::Chan(id)) {
             solveig_base::ice!("channel wakeup did not match the blocked process")
         }

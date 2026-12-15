@@ -185,7 +185,7 @@ invariants below never rely on a caller remembering to validate raw data:
 - verified bytecode and constructor/string metadata;
 - the single heap and global thunk table;
 - initialized nullary-constructor and Boolean caches;
-- the process arena and FIFO run queue;
+- the stable-identity process table, reusable storage slots, and FIFO run queue;
 - scheduler-owned FIFO channel sender and receiver wait queues;
 - the scheduler-owned timer queue and monotonic clock;
 - the scheduler-facing IO subsystem and reduction budget.
@@ -521,8 +521,8 @@ The scheduler transition for each `StepOutcome` is fixed:
 |---|---|
 | `Yielded` | Mark `Runnable` and append the process to the FIFO tail. |
 | `Blocked` | Retain the process as `Blocked(reason)` and leave it out of the run queue until the matching resource wakes it. |
-| `Finished(value)` | Retain the finished value as a GC root. Main interrupts and drains every live sibling before returning it; a non-main process remains finished and is otherwise ignored. |
-| `Failed(error)` | Fail any globals owned by the process and clear its resumable state. Main interrupts and drains every live sibling before returning the error; non-main failure is written to stderr. |
+| `Finished(value)` | Retain the finished value as a GC root. Main interrupts and drains every live sibling before returning it; after a non-main result is handled, its process is retired and the value is released. |
+| `Failed(error)` | Fail any globals owned by the process and clear its resumable state. Main interrupts and drains every live sibling before returning the error; a non-main failure is written to stderr and then retired. |
 | `Interrupted` | Revert interrupted global evaluations, run installed cleanup while unwinding, clear resumable state, and retire the process without reporting child cancellation as an error. Interrupted main first drains every live sibling, then reports its boundary error. |
 | `Exited(status)` | Revert owned global evaluations and unwind installed cleanup. A child is retired; main triggers sibling shutdown and returns the status to the host boundary. |
 
@@ -530,8 +530,9 @@ The scheduler transition for each `StepOutcome` is fixed:
 inert IO action.
 Performing that action allocates a process, puts its child action in the process
 root set, and appends it to the FIFO run queue. `ThreadId` is an opaque
-primitive type: its runtime payload identifies the process arena entry, but the
-language exposes no numeric operations or representation conversion for it.
+primitive type: its runtime payload is a stable `ProcessId` resolved through
+the process table, never a reusable storage-slot number. The language exposes
+no numeric operations or representation conversion for it.
 
 Program lifetime is owned by the main process:
 
@@ -748,6 +749,26 @@ heap ceiling first runs a full collection and raises `HeapExhausted` only if
 the retained object count still meets the limit. Defect constructors are
 available from the startup constructor cache, and the handler or cleanup is
 rooted across the recovery collection.
+
+Green-thread admission has two further ceilings. `SOLVEIG_PROCESS_LIMIT`
+defaults to 65,536 live processes, including the process performing `spawn`.
+`SOLVEIG_SCHEDULER_MEMORY_LIMIT` defaults to 256 MiB of deterministic,
+runtime-accounted scheduler storage: process slots, the stable-id map, the
+free-slot list, the run queue, and process execution-vector capacities. These
+are admission limits rather than allocator-RSS measurements. `spawn` either
+fits both limits or creates no child and raises `ProcessExhausted` or
+`SchedulerExhausted` inside the caller's installed defect scope. A positive
+decimal environment value overrides each default; an absent, zero, or invalid
+value uses the default.
+
+`ThreadId` contains a monotonic runtime-local `ProcessId`, not a physical slot
+number. Process stacks, continuations, binding storage, and temporary roots
+start with zero capacity. After the scheduler has handled a non-main terminal
+outcome it drops that process, releasing those vectors and returning its
+storage slot to a bounded free list. The identity is never returned to the
+free list. Killing an old id is therefore an idempotent no-op even after its
+former slot has been reused. Terminal `main` is retained until structured
+sibling shutdown completes so its result remains a GC root.
 
 Completed request-table slots are reused only after their completion has been
 consumed, so a `RequestId` identifies at most one outstanding operation. The

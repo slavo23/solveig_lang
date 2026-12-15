@@ -13,7 +13,7 @@ mod io_action;
 
 pub(super) struct Roots<'a> {
     active_process: Option<&'a mut Process>,
-    inactive_processes: &'a mut Arena<Process>,
+    inactive_processes: &'a mut ProcessTable,
     globals: &'a mut [GlobalSlot],
     evaluated_globals: &'a mut [Value],
     nullary_ctors: &'a mut NullaryCtorCache,

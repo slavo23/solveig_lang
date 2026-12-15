@@ -7,3 +7,5 @@ DivisionByZero
 IntegerOverflow
 StackExhausted
 HeapExhausted
+ProcessExhausted
+SchedulerExhausted

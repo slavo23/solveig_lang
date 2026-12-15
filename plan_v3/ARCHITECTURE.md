@@ -98,6 +98,14 @@ cancellation. Every terminal main outcome first interrupts and drains live
 siblings. No host worker may retain a VM value, heap reference, or caller
 borrow.
 
+Its green-thread lifecycle follows Decision #181: monotonic `ProcessId` values
+are separate from reusable scheduler storage slots. New processes allocate
+their execution vectors lazily, terminal non-main processes are retired after
+their outcome is handled, and stale `ThreadId` values are harmless. Spawn is
+the single admission boundary for the live-process and accounted
+scheduler-storage limits; exhaustion is delivered through the existing defect
+unwind rather than a second scheduler or allocator.
+
 **`solveig-report`** — renders `Diagnostic` values to a terminal via ariadne.
 The only crate that may depend on ariadne.
 

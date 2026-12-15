@@ -30,7 +30,7 @@ shared-state abstraction.
 | `logos` | solveig-syntax | Lexer DFA generation. Already in use. |
 | `text-size` | solveig-base | `TextSize`/`TextRange` newtypes with correct arithmetic, replacing hand-rolled `Span { start: u32, end: u32 }`. From the rust-analyzer ecosystem, semver-stable. |
 | `line-index` | solveig-base | Offset ↔ (line, column) with **UTF-8, UTF-16 and UTF-32** support. Replaces the hand-rolled H10 conversions. Keep the existing test battery as verification of the swap. |
-| `la-arena` | solveig-syntax, solveig-ast, solveig-vm | `Arena<T>` + typed `Idx<T>`, replacing repeated `XxxId(u32)` + `Vec` + `index()` boilerplate. |
+| `la-arena` | solveig-syntax, solveig-ast | `Arena<T>` + typed `Idx<T>`, replacing repeated `XxxId(u32)` + `Vec` + `index()` boilerplate. The VM removed its append-only process arena in HARDEN-004 because process storage must be reclaimed and reused independently of stable thread identity. |
 | `rustc-hash` | everywhere | `FxHashMap`/`FxHashSet`. Already in use. |
 | `indexmap` | where ordering must be stable | Deterministic iteration at hash speed. Use **only** where `BTreeMap` was chosen for stability rather than sortedness. `BTreeMap` stays where sorted order is the requirement. |
 | `petgraph` | solveig-check, solveig-resolve | SCC and topological sort. Already in use. |

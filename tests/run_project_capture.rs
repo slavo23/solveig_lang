@@ -735,6 +735,8 @@ report defect =
         | DivisionByZero => printLine "unexpected-division"
         | IntegerOverflow => printLine "unexpected-overflow"
         | HeapExhausted => printLine "unexpected-heap"
+        | ProcessExhausted => printLine "unexpected-process"
+        | SchedulerExhausted => printLine "unexpected-scheduler"
 
 main : Task ()
 main = catchDefect stackAction report
@@ -784,6 +786,8 @@ report defect =
         | DivisionByZero => printLine "unexpected-division"
         | IntegerOverflow => printLine "unexpected-overflow"
         | StackExhausted => printLine "unexpected-stack"
+        | ProcessExhausted => printLine "unexpected-process"
+        | SchedulerExhausted => printLine "unexpected-scheduler"
 
 main : Task ()
 main = catchDefect heapAction report
@@ -805,6 +809,90 @@ main = catchDefect heapAction report
     assert_eq!(
         String::from_utf8(output.stdout).expect("Solveig stdout should be UTF-8"),
         "heap-caught\n"
+    );
+}
+
+#[test]
+fn catch_defect_recovers_from_managed_process_exhaustion() {
+    let _guard = project_run_lock();
+    let project_root = write_temp_project(
+        "process_defect",
+        r#"import std.task(catchDefect)
+import std.thread(spawn)
+
+spawnAction : Task ()
+spawnAction = do
+    _ <- spawn (pureIO ())
+    pureIO ()
+
+report : Defect -> Task ()
+report defect =
+    case defect of
+        ProcessExhausted => printLine "process-caught"
+        | _ => printLine "unexpected-defect"
+
+main : Task ()
+main = catchDefect spawnAction report
+"#,
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_solveig"))
+        .arg("--project-root")
+        .arg(&project_root)
+        .env("SOLVEIG_PROCESS_LIMIT", "1")
+        .output()
+        .expect("Solveig process-exhaustion process should run");
+
+    assert!(
+        output.status.success(),
+        "process exhaustion was not caught: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("Solveig stdout should be UTF-8"),
+        "process-caught\n"
+    );
+}
+
+#[test]
+fn catch_defect_recovers_from_managed_scheduler_exhaustion() {
+    let _guard = project_run_lock();
+    let project_root = write_temp_project(
+        "scheduler_defect",
+        r#"import std.task(catchDefect)
+import std.thread(spawn)
+
+spawnAction : Task ()
+spawnAction = do
+    _ <- spawn (pureIO ())
+    pureIO ()
+
+report : Defect -> Task ()
+report defect =
+    case defect of
+        SchedulerExhausted => printLine "scheduler-caught"
+        | _ => printLine "unexpected-defect"
+
+main : Task ()
+main = catchDefect spawnAction report
+"#,
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_solveig"))
+        .arg("--project-root")
+        .arg(&project_root)
+        .env("SOLVEIG_SCHEDULER_MEMORY_LIMIT", "1")
+        .output()
+        .expect("Solveig scheduler-exhaustion process should run");
+
+    assert!(
+        output.status.success(),
+        "scheduler exhaustion was not caught: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("Solveig stdout should be UTF-8"),
+        "scheduler-caught\n"
     );
 }
 

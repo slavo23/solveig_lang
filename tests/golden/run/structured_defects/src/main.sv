@@ -16,6 +16,8 @@ report defect =
         | IntegerOverflow => printLine "IntegerOverflow"
         | StackExhausted => printLine "StackExhausted"
         | HeapExhausted => printLine "HeapExhausted"
+        | ProcessExhausted => printLine "ProcessExhausted"
+        | SchedulerExhausted => printLine "SchedulerExhausted"
 
 runDefect : Defect -> Task ()
 runDefect defect =
@@ -32,3 +34,5 @@ main = do
     runDefect IntegerOverflow
     runDefect StackExhausted
     runDefect HeapExhausted
+    runDefect ProcessExhausted
+    runDefect SchedulerExhausted

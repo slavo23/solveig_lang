@@ -103,7 +103,11 @@ pub(super) fn perform_process_io(
 }
 
 impl Interpreter<'_> {
-    pub(super) fn spawn_io_process(&mut self, action: Value) -> Value {
+    pub(super) fn spawn_io_process(&mut self, action: Value) -> Result<Value, RuntimeError> {
+        if self.inactive_processes.len() >= self.process_limit {
+            return Err(RuntimeError::defect(DefectKind::ProcessExhausted));
+        }
+
         // Marlow et al., "Asynchronous Exceptions in Haskell" (PLDI 2001),
         // section 8: a forked computation inherits the parent's masked state,
         // allowing library code to install cleanup before explicitly unmasking.
@@ -114,7 +118,26 @@ impl Interpreter<'_> {
             Some(action),
             self.mask_depth,
         );
-        Value::ThreadId(id.into_raw().into_u32())
+        let retained = self
+            .inactive_processes
+            .retained_bytes()
+            .saturating_add(self.process.retained_execution_bytes())
+            .saturating_add(
+                self.run_queue
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<ProcessId>()),
+            );
+        if retained > self.scheduler_memory_limit {
+            let Some(queued) = self.run_queue.pop_back() else {
+                solveig_base::ice!("new process was absent from the run queue")
+            };
+            if queued != id {
+                solveig_base::ice!("new process was not the run queue tail")
+            }
+            self.inactive_processes.remove(id);
+            return Err(RuntimeError::defect(DefectKind::SchedulerExhausted));
+        }
+        Ok(Value::ThreadId(id.as_u64()))
     }
 }
 
@@ -129,18 +152,19 @@ pub(super) fn schedule_io(
     main: ProcessId,
     action: Value,
 ) -> Result<(Value, ExitStatus), RuntimeError> {
-    let main_process = &mut runtime.processes[main];
+    let main_process = runtime.processes.require_mut(main);
     main_process.io_current = Some(action);
     main_process.status = ProcStatus::Runnable;
     runtime.run_queue.push_back(main);
 
     loop {
         let id = next_runnable(runtime)?;
-        if runtime.processes[id].status != ProcStatus::Runnable {
+        if runtime.processes.require(id).status != ProcStatus::Runnable {
             solveig_base::ice!("run queue contained a non-runnable process");
         }
 
         let outcome = perform_process_io(runtime, id, Value::Unit);
+        let terminal = process_outcome_is_terminal(&outcome);
         match outcome {
             StepOutcome::Finished(value) => {
                 if let Some(error) = unhandled_io_error(runtime, value) {
@@ -148,7 +172,7 @@ pub(super) fn schedule_io(
                         shutdown_siblings(runtime, main)?;
                         return Err(error);
                     }
-                    report_thread_failure(runtime, id.into_raw().into_u32(), &error)?;
+                    report_thread_failure(runtime, id.as_u64(), &error)?;
                 } else if id == main {
                     shutdown_siblings(runtime, main)?;
                     return Ok((value, ExitStatus::SUCCESS));
@@ -160,7 +184,7 @@ pub(super) fn schedule_io(
                 return Err(error);
             }
             StepOutcome::Failed(error) => {
-                report_thread_failure(runtime, id.into_raw().into_u32(), &error)?;
+                report_thread_failure(runtime, id.as_u64(), &error)?;
             }
             StepOutcome::Interrupted(_) => {
                 if id == main {
@@ -177,12 +201,16 @@ pub(super) fn schedule_io(
                 }
             }
         }
+        if id != main && terminal {
+            runtime.reclaim_terminal_processes_except(main);
+        }
     }
 }
 
 fn shutdown_siblings(runtime: &mut Runtime, main: ProcessId) -> Result<(), RuntimeError> {
     let mut interrupted = HashSet::new();
     loop {
+        runtime.reclaim_terminal_processes_except(main);
         let live = runtime
             .processes
             .iter()
@@ -203,7 +231,7 @@ fn shutdown_siblings(runtime: &mut Runtime, main: ProcessId) -> Result<(), Runti
             {
                 let mut interpreter = Interpreter::new(runtime, &mut main_process);
                 for target in targets {
-                    interpreter.interrupt_thread(Value::ThreadId(target.into_raw().into_u32()))?;
+                    interpreter.interrupt_thread(Value::ThreadId(target.as_u64()))?;
                 }
             }
             runtime.restore_process(main_process);
@@ -211,30 +239,44 @@ fn shutdown_siblings(runtime: &mut Runtime, main: ProcessId) -> Result<(), Runti
 
         let id = next_runnable(runtime)?;
         let outcome = perform_process_io(runtime, id, Value::Unit);
+        let terminal = process_outcome_is_terminal(&outcome);
         match outcome {
             StepOutcome::Finished(value) => {
                 if let Some(error) = unhandled_io_error(runtime, value) {
-                    report_thread_failure(runtime, id.into_raw().into_u32(), &error)?;
+                    report_thread_failure(runtime, id.as_u64(), &error)?;
                 }
             }
             StepOutcome::Failed(error) => {
-                report_thread_failure(runtime, id.into_raw().into_u32(), &error)?;
+                report_thread_failure(runtime, id.as_u64(), &error)?;
             }
             StepOutcome::Yielded
             | StepOutcome::Blocked
             | StepOutcome::Interrupted(_)
             | StepOutcome::Exited(_) => {}
         }
+        if id != main && terminal {
+            runtime.reclaim_terminal_processes_except(main);
+        }
     }
 }
 
-fn process_is_terminal(status: &ProcStatus) -> bool {
+pub(super) fn process_is_terminal(status: &ProcStatus) -> bool {
     matches!(
         status,
         ProcStatus::Finished(_)
             | ProcStatus::Failed(_)
             | ProcStatus::Interrupted(_)
             | ProcStatus::Exited(_)
+    )
+}
+
+fn process_outcome_is_terminal(outcome: &StepOutcome) -> bool {
+    matches!(
+        outcome,
+        StepOutcome::Finished(_)
+            | StepOutcome::Failed(_)
+            | StepOutcome::Interrupted(_)
+            | StepOutcome::Exited(_)
     )
 }
 
@@ -299,7 +341,7 @@ pub(super) fn next_runnable(runtime: &mut Runtime) -> Result<ProcessId, RuntimeE
 
 fn wake_due_timers(runtime: &mut Runtime) {
     while let Some((deadline, process_id)) = runtime.timers.pop_due() {
-        let process = &mut runtime.processes[process_id];
+        let process = runtime.processes.require_mut(process_id);
         if process.status != ProcStatus::Blocked(BlockReason::Timer(deadline)) {
             solveig_base::ice!("timer registration did not match its blocked process")
         }
@@ -315,7 +357,7 @@ fn wake_io_process(
     runtime: &mut Runtime,
     (request, process_id, result): (RequestId, ProcessId, IoResult),
 ) {
-    let process = &mut runtime.processes[process_id];
+    let process = runtime.processes.require_mut(process_id);
     if process.status != ProcStatus::Blocked(BlockReason::Io(request)) {
         solveig_base::ice!("IO completion did not match the blocked process request");
     }
@@ -329,7 +371,7 @@ fn wake_io_process(
 
 fn report_thread_failure(
     runtime: &Runtime,
-    thread_id: u32,
+    thread_id: u64,
     error: &RuntimeError,
 ) -> Result<(), RuntimeError> {
     runtime.io.report_thread_failure(thread_id, error)

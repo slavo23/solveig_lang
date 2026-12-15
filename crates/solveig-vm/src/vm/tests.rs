@@ -194,7 +194,7 @@ fn call_safe_points_yield_and_resume_with_consistent_process_state() {
         match run_process(&mut runtime, process_id) {
             StepOutcome::Yielded => {
                 yields += 1;
-                let process = &runtime.processes[process_id];
+                let process = runtime.processes.require(process_id);
                 assert_eq!(process.status, ProcStatus::Runnable);
                 let frames = process.frames().collect::<Vec<_>>();
                 assert!(!frames.is_empty());
@@ -236,7 +236,7 @@ fn allocation_safe_point_yields_after_publishing_the_allocated_root() {
 
     assert_eq!(outcome, StepOutcome::Yielded);
     assert!(matches!(
-        runtime.processes[process_id].stack.last(),
+        runtime.processes.require(process_id).stack.last(),
         Some(Value::Obj(_))
     ));
     assert_eq!(runtime.run_queue.pop_front(), Some(process_id));
@@ -259,10 +259,10 @@ fn backward_jump_safe_point_restarts_at_the_branch_target() {
     start_process_global(&mut runtime, process_id, 0);
 
     assert_eq!(run_process(&mut runtime, process_id), StepOutcome::Yielded);
-    assert_eq!(runtime.processes[process_id].pc, 0);
+    assert_eq!(runtime.processes.require(process_id).pc, 0);
     assert_eq!(runtime.run_queue.pop_front(), Some(process_id));
     assert_eq!(run_process(&mut runtime, process_id), StepOutcome::Yielded);
-    assert_eq!(runtime.processes[process_id].pc, 0);
+    assert_eq!(runtime.processes.require(process_id).pc, 0);
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn typed_io_failure_survives_collection_and_skips_bind_continuations() {
         action: failure,
         continuation: Value::Int(99),
     }));
-    runtime.processes[process].io_current = Some(action);
+    runtime.processes.require_mut(process).io_current = Some(action);
     runtime.collect_all_process_roots_for_test();
 
     let outcome = perform_process_io(&mut runtime, process, Value::Unit);
@@ -374,11 +374,11 @@ fn raised_defect_value_survives_collection() {
     let action = runtime
         .heap
         .alloc(HeapObject::IoAction(IoAction::RaiseDefect { defect }));
-    runtime.processes[process].io_current = Some(action);
+    runtime.processes.require_mut(process).io_current = Some(action);
 
     runtime.collect_all_process_roots_for_test();
 
-    let Some(Value::Obj(action)) = runtime.processes[process].io_current else {
+    let Some(Value::Obj(action)) = runtime.processes.require(process).io_current else {
         solveig_base::ice!("raised defect IO action was not retained as a process root");
     };
     let HeapObject::IoAction(IoAction::RaiseDefect {
@@ -517,17 +517,23 @@ fn typed_io_handler_frames_keep_their_values_live() {
     let restored = runtime.alloc_str_for_test("restore");
     let defect_handler = runtime.alloc_str_for_test("defect-catch");
     let restored_defect = runtime.alloc_str_for_test("defect-restore");
-    runtime.processes[process].continuations.extend([
-        Continuation::IoCatch(caught),
-        Continuation::IoFinally(cleanup),
-        Continuation::IoRestore(restored),
-        Continuation::IoCatchDefect(defect_handler),
-        Continuation::IoRestoreDefect(restored_defect),
-    ]);
+    runtime
+        .processes
+        .require_mut(process)
+        .continuations
+        .extend([
+            Continuation::IoCatch(caught),
+            Continuation::IoFinally(cleanup),
+            Continuation::IoRestore(restored),
+            Continuation::IoCatchDefect(defect_handler),
+            Continuation::IoRestoreDefect(restored_defect),
+        ]);
 
     runtime.collect_all_process_roots_for_test();
 
-    let values = runtime.processes[process]
+    let values = runtime
+        .processes
+        .require(process)
         .continuations
         .iter()
         .map(|continuation| match continuation {
@@ -598,12 +604,16 @@ fn scheduler_waits_for_worker_io_and_wakes_the_blocked_process() {
             .io
             .issue(process_id, io_worker::IoRequest::ReadLine)
             .expect("readLine request should enter the worker pool");
-        runtime.processes[process_id].status = ProcStatus::Blocked(BlockReason::Io(request));
+        runtime.processes.require_mut(process_id).status =
+            ProcStatus::Blocked(BlockReason::Io(request));
 
         assert_eq!(scheduler::next_runnable(&mut runtime), Ok(process_id));
-        assert_eq!(runtime.processes[process_id].status, ProcStatus::Runnable);
+        assert_eq!(
+            runtime.processes.require(process_id).status,
+            ProcStatus::Runnable
+        );
         assert!(matches!(
-            runtime.processes[process_id].io_result.take(),
+            runtime.processes.require_mut(process_id).io_result.take(),
             Some(IoResult::Text(line)) if line == "from worker"
         ));
     });
@@ -655,12 +665,13 @@ fn scheduler_runs_another_process_while_worker_io_is_blocked() {
             .io
             .issue(blocked, io_worker::IoRequest::ReadLine)
             .expect("readLine request should enter the worker pool");
-        runtime.processes[blocked].status = ProcStatus::Blocked(BlockReason::Io(request));
+        runtime.processes.require_mut(blocked).status =
+            ProcStatus::Blocked(BlockReason::Io(request));
         let runnable = runtime.allocate_process();
 
         assert_eq!(scheduler::next_runnable(&mut runtime), Ok(runnable));
         assert_eq!(
-            runtime.processes[blocked].status,
+            runtime.processes.require(blocked).status,
             ProcStatus::Blocked(BlockReason::Io(request))
         );
 
@@ -716,7 +727,8 @@ fn interruption_cancels_a_blocked_worker_io_registration() {
             .io
             .issue(blocked, io_worker::IoRequest::ReadLine)
             .expect("readLine request should enter the worker pool");
-        runtime.processes[blocked].status = ProcStatus::Blocked(BlockReason::Io(request));
+        runtime.processes.require_mut(blocked).status =
+            ProcStatus::Blocked(BlockReason::Io(request));
 
         let killer = runtime.allocate_process();
         assert_eq!(runtime.run_queue.pop_front(), Some(killer));
@@ -724,7 +736,7 @@ fn interruption_cancels_a_blocked_worker_io_registration() {
         {
             let mut interpreter = Interpreter::new(&mut runtime, &mut killer_process);
             interpreter
-                .interrupt_thread(Value::ThreadId(blocked.into_raw().into_u32()))
+                .interrupt_thread(Value::ThreadId(blocked.as_u64()))
                 .expect("valid thread interruption should succeed");
         }
         runtime.restore_process(killer_process);
@@ -800,7 +812,8 @@ fn completed_main_does_not_wait_for_input_and_output_still_progresses() {
                 .io
                 .issue(blocked, io_worker::IoRequest::ReadLine)
                 .expect("readLine request should enter its dedicated worker");
-            runtime.processes[blocked].status = ProcStatus::Blocked(BlockReason::Io(request));
+            runtime.processes.require_mut(blocked).status =
+                ProcStatus::Blocked(BlockReason::Io(request));
 
             entered_rx
                 .recv_timeout(std::time::Duration::from_secs(1))
@@ -915,7 +928,8 @@ fn interruption_terminates_and_reaps_an_active_child_process() {
                 }),
             )
             .expect("child-process request should enter the worker pool");
-        runtime.processes[blocked].status = ProcStatus::Blocked(BlockReason::Io(request));
+        runtime.processes.require_mut(blocked).status =
+            ProcStatus::Blocked(BlockReason::Io(request));
 
         while !ready.exists() {
             assert!(
@@ -935,7 +949,7 @@ fn interruption_terminates_and_reaps_an_active_child_process() {
         {
             let mut interpreter = Interpreter::new(&mut runtime, &mut killer_process);
             interpreter
-                .interrupt_thread(Value::ThreadId(blocked.into_raw().into_u32()))
+                .interrupt_thread(Value::ThreadId(blocked.as_u64()))
                 .expect("valid thread interruption should succeed");
         }
         runtime.restore_process(killer_process);
@@ -1033,7 +1047,7 @@ fn interruption_terminates_and_reaps_a_live_scoped_child_process() {
                 }),
             )
             .expect("live child start should enter the worker pool");
-        runtime.processes[blocked].status = ProcStatus::Blocked(BlockReason::Io(start));
+        runtime.processes.require_mut(blocked).status = ProcStatus::Blocked(BlockReason::Io(start));
         let Some((_request, owner, io_worker::IoResult::StreamingProcess(process))) = runtime
             .io
             .wait_completion()
@@ -1052,7 +1066,7 @@ fn interruption_terminates_and_reaps_a_live_scoped_child_process() {
             .io
             .issue(blocked, io_worker::IoRequest::WaitProcess(process))
             .expect("live child wait should be issued");
-        runtime.processes[blocked].status = ProcStatus::Blocked(BlockReason::Io(wait));
+        runtime.processes.require_mut(blocked).status = ProcStatus::Blocked(BlockReason::Io(wait));
 
         while !ready.exists() {
             assert!(
@@ -1072,7 +1086,7 @@ fn interruption_terminates_and_reaps_a_live_scoped_child_process() {
         {
             let mut interpreter = Interpreter::new(&mut runtime, &mut killer_process);
             interpreter
-                .interrupt_thread(Value::ThreadId(blocked.into_raw().into_u32()))
+                .interrupt_thread(Value::ThreadId(blocked.as_u64()))
                 .expect("valid thread interruption should succeed");
         }
         runtime.restore_process(killer_process);
@@ -1135,13 +1149,21 @@ fn virtual_timers_wake_in_deadline_order_without_host_waiting() {
     runtime.run_queue.clear();
     let late_deadline = runtime.timers.register(late, 30);
     let early_deadline = runtime.timers.register(early, 10);
-    runtime.processes[late].status = ProcStatus::Blocked(BlockReason::Timer(late_deadline));
-    runtime.processes[early].status = ProcStatus::Blocked(BlockReason::Timer(early_deadline));
+    runtime.processes.require_mut(late).status =
+        ProcStatus::Blocked(BlockReason::Timer(late_deadline));
+    runtime.processes.require_mut(early).status =
+        ProcStatus::Blocked(BlockReason::Timer(early_deadline));
 
     assert_eq!(scheduler::next_runnable(&mut runtime), Ok(early));
-    assert_eq!(runtime.processes[early].timer_result, Some(early_deadline));
+    assert_eq!(
+        runtime.processes.require(early).timer_result,
+        Some(early_deadline)
+    );
     assert_eq!(scheduler::next_runnable(&mut runtime), Ok(late));
-    assert_eq!(runtime.processes[late].timer_result, Some(late_deadline));
+    assert_eq!(
+        runtime.processes.require(late).timer_result,
+        Some(late_deadline)
+    );
 }
 
 #[test]
@@ -1152,7 +1174,8 @@ fn timer_cancellation_removes_the_exact_registration() {
     let process = runtime.allocate_process();
     runtime.run_queue.clear();
     let deadline = runtime.timers.register(process, 10);
-    runtime.processes[process].status = ProcStatus::Blocked(BlockReason::Timer(deadline));
+    runtime.processes.require_mut(process).status =
+        ProcStatus::Blocked(BlockReason::Timer(deadline));
 
     runtime.timers.cancel(process, deadline);
 
@@ -1170,8 +1193,10 @@ fn simultaneous_virtual_timers_wake_in_process_order() {
     let first_deadline = runtime.timers.register(first, 10);
     let second_deadline = runtime.timers.register(second, 10);
     assert_eq!(first_deadline, second_deadline);
-    runtime.processes[first].status = ProcStatus::Blocked(BlockReason::Timer(first_deadline));
-    runtime.processes[second].status = ProcStatus::Blocked(BlockReason::Timer(second_deadline));
+    runtime.processes.require_mut(first).status =
+        ProcStatus::Blocked(BlockReason::Timer(first_deadline));
+    runtime.processes.require_mut(second).status =
+        ProcStatus::Blocked(BlockReason::Timer(second_deadline));
 
     assert_eq!(scheduler::next_runnable(&mut runtime), Ok(first));
     assert_eq!(scheduler::next_runnable(&mut runtime), Ok(second));
@@ -1183,7 +1208,7 @@ fn scheduler_reports_deadlock_when_no_process_can_make_progress() {
     let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let process_id = runtime.allocate_process();
     assert_eq!(runtime.run_queue.pop_front(), Some(process_id));
-    runtime.processes[process_id].status =
+    runtime.processes.require_mut(process_id).status =
         ProcStatus::Blocked(BlockReason::Blackhole(GlobalIndex(0)));
 
     let error = scheduler::next_runnable(&mut runtime)
@@ -1496,11 +1521,11 @@ fn blackhole_waiters_resume_with_the_published_value() {
         StepOutcome::Blocked
     );
     assert_eq!(
-        runtime.processes[first_waiter_id].status,
+        runtime.processes.require(first_waiter_id).status,
         ProcStatus::Blocked(BlockReason::Blackhole(GlobalIndex(0)))
     );
     assert_eq!(
-        runtime.processes[second_waiter_id].status,
+        runtime.processes.require(second_waiter_id).status,
         ProcStatus::Blocked(BlockReason::Blackhole(GlobalIndex(0)))
     );
 
@@ -1508,19 +1533,19 @@ fn blackhole_waiters_resume_with_the_published_value() {
 
     assert_eq!(owner_outcome, StepOutcome::Finished(Value::Int(42)));
     assert_eq!(
-        runtime.processes[first_waiter_id].status,
+        runtime.processes.require(first_waiter_id).status,
         ProcStatus::Runnable
     );
     assert_eq!(
-        runtime.processes[second_waiter_id].status,
+        runtime.processes.require(second_waiter_id).status,
         ProcStatus::Runnable
     );
     assert_eq!(
-        runtime.processes[first_waiter_id].stack.last(),
+        runtime.processes.require(first_waiter_id).stack.last(),
         Some(&Value::Int(42))
     );
     assert_eq!(
-        runtime.processes[second_waiter_id].stack.last(),
+        runtime.processes.require(second_waiter_id).stack.last(),
         Some(&Value::Int(42))
     );
     assert_eq!(runtime.run_queue.pop_front(), Some(first_waiter_id));
@@ -1558,7 +1583,7 @@ fn interrupted_global_owner_restores_thunk_and_retries_waiters() {
     start_process_global(&mut runtime, owner, 0);
     start_process_global(&mut runtime, waiter, 1);
     assert_eq!(run_process(&mut runtime, waiter), StepOutcome::Blocked);
-    let retry_pc = runtime.processes[waiter].pc;
+    let retry_pc = runtime.processes.require(waiter).pc;
 
     let mut owner_process = runtime.take_process(owner);
     let outcome = {
@@ -1573,8 +1598,11 @@ fn interrupted_global_owner_restores_thunk_and_retries_waiters() {
         runtime.globals.first(),
         Some(GlobalSlot::Thunk { .. })
     ));
-    assert_eq!(runtime.processes[waiter].status, ProcStatus::Runnable);
-    assert_eq!(runtime.processes[waiter].pc + 1, retry_pc);
+    assert_eq!(
+        runtime.processes.require(waiter).status,
+        ProcStatus::Runnable
+    );
+    assert_eq!(runtime.processes.require(waiter).pc + 1, retry_pc);
     assert_eq!(runtime.run_queue.pop_front(), Some(waiter));
     assert_eq!(
         run_process(&mut runtime, waiter),
@@ -1607,7 +1635,7 @@ fn blackhole_owner_failure_reaches_waiters_and_their_owned_globals() {
     };
 
     assert_eq!(
-        runtime.processes[waiter_id].status,
+        runtime.processes.require(waiter_id).status,
         ProcStatus::Failed(error.clone())
     );
     assert!(matches!(
@@ -1633,7 +1661,7 @@ fn global_owner_reentry_is_a_cycle_not_a_waiter() {
     };
     assert_eq!(error, RuntimeError::cyclic_global("loop"));
     assert_eq!(
-        runtime.processes[id].status,
+        runtime.processes.require(id).status,
         ProcStatus::Failed(error.clone())
     );
     assert!(matches!(
@@ -1908,9 +1936,9 @@ fn runtime_step_finishes_and_records_process_status() {
     let (id, outcome) = evaluate_entry(&mut runtime, entry);
 
     assert_eq!(outcome, StepOutcome::Finished(Value::Int(42)));
-    assert_eq!(runtime.processes[id].id, id);
+    assert_eq!(runtime.processes.require(id).id, id);
     assert_eq!(
-        runtime.processes[id].status,
+        runtime.processes.require(id).status,
         ProcStatus::Finished(Value::Int(42))
     );
     assert!(runtime.run_queue.is_empty());
@@ -1922,7 +1950,7 @@ fn gc_traces_roots_in_every_inactive_process() {
     let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
     let rooted = runtime.alloc_str_for_test("rooted");
     let process = runtime.allocate_process();
-    runtime.processes[process].status = ProcStatus::Finished(rooted);
+    runtime.processes.require_mut(process).status = ProcStatus::Finished(rooted);
     let unrooted = runtime.alloc_str_for_test("unrooted");
     let Value::Obj(unrooted_id) = unrooted else {
         solveig_base::ice!("heap string allocation did not return an object id");
@@ -1930,7 +1958,8 @@ fn gc_traces_roots_in_every_inactive_process() {
 
     runtime.collect_all_process_roots_for_test();
 
-    let ProcStatus::Finished(Value::Obj(promoted_id)) = runtime.processes[process].status else {
+    let ProcStatus::Finished(Value::Obj(promoted_id)) = runtime.processes.require(process).status
+    else {
         solveig_base::ice!("finished process root was not rewritten to an object id");
     };
     assert!(runtime.heap.is_live(promoted_id));
@@ -1951,21 +1980,23 @@ fn channel_write_barrier_preserves_fifo_values_across_minor_collections() {
         capacity: None,
         closed: false,
     }));
-    runtime.processes[root_process]
+    runtime
+        .processes
+        .require_mut(root_process)
         .temporary_roots
         .push(channel);
     runtime.collect_all_process_roots_for_test();
 
     for index in 0..50 {
         let value = runtime.alloc_str_for_test(&format!("message-{index}"));
-        let Value::Obj(channel) = runtime.processes[root_process].temporary_roots[0] else {
+        let Value::Obj(channel) = runtime.processes.require(root_process).temporary_roots[0] else {
             solveig_base::ice!("channel root changed value kind during collection")
         };
         runtime.heap.push_channel(ChanId(channel), value);
     }
 
     runtime.collect_all_process_roots_for_test();
-    let Value::Obj(channel) = runtime.processes[root_process].temporary_roots[0] else {
+    let Value::Obj(channel) = runtime.processes.require(root_process).temporary_roots[0] else {
         solveig_base::ice!("channel root changed value kind during collection")
     };
     let channel = ChanId(channel);
@@ -1998,11 +2029,13 @@ fn gc_traces_a_parked_channel_sender_value() {
         capacity: Some(1),
         closed: false,
     }));
-    runtime.processes[root_process]
+    runtime
+        .processes
+        .require_mut(root_process)
         .temporary_roots
         .push(channel);
     runtime.collect_all_process_roots_for_test();
-    let Value::Obj(channel) = runtime.processes[root_process].temporary_roots[0] else {
+    let Value::Obj(channel) = runtime.processes.require(root_process).temporary_roots[0] else {
         solveig_base::ice!("channel root changed value kind during collection")
     };
     let channel = ChanId(channel);
@@ -2042,7 +2075,10 @@ fn gc_traces_a_parked_channel_sender_value() {
         solveig_base::ice!("parked sender resumed with a non-string value")
     };
     assert_eq!(runtime.heap.str_value(value, *bytes), "parked");
-    assert_eq!(runtime.processes[sender].status, ProcStatus::Runnable);
+    assert_eq!(
+        runtime.processes.require(sender).status,
+        ProcStatus::Runnable
+    );
 }
 
 #[test]
@@ -2064,14 +2100,21 @@ fn scheduler_completes_ten_thousand_threads() {
         for expected_id in 1..=THREADS {
             assert_eq!(
                 interpreter.spawn_io_process(action),
-                Value::ThreadId(
-                    u32::try_from(expected_id).expect("thread test identity should fit u32")
-                )
+                Ok(Value::ThreadId(
+                    u64::try_from(expected_id).expect("thread test identity should fit u64")
+                ))
             );
         }
     }
     runtime.restore_process(main_process);
 
+    assert!(
+        runtime
+            .processes
+            .iter()
+            .all(|(_, process)| process.retained_execution_bytes() == 0),
+        "new threads must not eagerly reserve execution stacks"
+    );
     for (_, process) in runtime.processes.iter().skip(1) {
         assert_eq!(process.mask_depth, 2);
     }
@@ -2080,16 +2123,83 @@ fn scheduler_completes_ten_thousand_threads() {
         scheduler::schedule_io(&mut runtime, main, action),
         Ok((Value::Unit, ExitStatus::SUCCESS))
     );
+    assert_eq!(runtime.processes.len(), 1);
+    assert!(runtime.processes.contains(main));
     assert_eq!(
-        runtime
-            .processes
-            .iter()
-            .filter(|(id, process)| {
-                *id != main && process.status == ProcStatus::Finished(Value::Unit)
-            })
-            .count(),
-        THREADS
+        runtime.processes.require(main).status,
+        ProcStatus::Finished(Value::Unit)
     );
+
+    let eager_stack_bytes = THREADS
+        .saturating_mul(4096 * std::mem::size_of::<Value>())
+        .saturating_add(THREADS.saturating_mul(512 * std::mem::size_of::<Continuation>()));
+    assert!(runtime.scheduler_retained_bytes() < eager_stack_bytes / 4);
+}
+
+#[test]
+fn retired_process_slots_are_reused_without_reusing_identity() {
+    let program = program(vec![global("main", int(0))], Vec::new(), &[]);
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
+    let stale = runtime.allocate_process();
+    runtime.run_queue.clear();
+    runtime.processes.require_mut(stale).status = ProcStatus::Finished(Value::Unit);
+    runtime.retire_process(stale);
+
+    let replacement = runtime.allocate_process();
+    runtime.run_queue.clear();
+    assert_ne!(replacement, stale);
+    assert_eq!(runtime.processes.slot_count(), 1);
+
+    let controller = runtime.allocate_process();
+    runtime.run_queue.clear();
+    let mut controller_process = runtime.take_process(controller);
+    {
+        let mut interpreter = Interpreter::new(&mut runtime, &mut controller_process);
+        interpreter
+            .interrupt_thread(Value::ThreadId(stale.as_u64()))
+            .expect("a stale thread identity should be an idempotent no-op");
+    }
+    runtime.restore_process(controller_process);
+
+    assert_eq!(runtime.processes.require(replacement).interrupted, None);
+}
+
+#[test]
+fn spawn_limits_reject_without_leaking_a_process() {
+    let program = program(vec![global("main", int(0))], Vec::new(), &[]);
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
+    let main = runtime.allocate_process();
+    runtime.run_queue.clear();
+    let action = runtime
+        .heap
+        .alloc(HeapObject::IoAction(IoAction::Pure(Value::Unit)));
+
+    runtime.process_limit = 1;
+    let mut main_process = runtime.take_process(main);
+    {
+        let mut interpreter = Interpreter::new(&mut runtime, &mut main_process);
+        assert_eq!(
+            interpreter.spawn_io_process(action),
+            Err(RuntimeError::defect(DefectKind::ProcessExhausted))
+        );
+    }
+    runtime.restore_process(main_process);
+    assert_eq!(runtime.processes.len(), 1);
+    assert!(runtime.run_queue.is_empty());
+
+    runtime.process_limit = DEFAULT_PROCESS_LIMIT;
+    runtime.scheduler_memory_limit = 1;
+    let mut main_process = runtime.take_process(main);
+    {
+        let mut interpreter = Interpreter::new(&mut runtime, &mut main_process);
+        assert_eq!(
+            interpreter.spawn_io_process(action),
+            Err(RuntimeError::defect(DefectKind::SchedulerExhausted))
+        );
+    }
+    runtime.restore_process(main_process);
+    assert_eq!(runtime.processes.len(), 1);
+    assert!(runtime.run_queue.is_empty());
 }
 
 fn run_main(program: &CCProgram) -> String {

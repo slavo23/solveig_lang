@@ -457,7 +457,7 @@ impl Interpreter<'_> {
 
         let global_index = GlobalIndex(global_index);
         for waiter_id in waiters {
-            let waiter = &mut self.inactive_processes[waiter_id];
+            let waiter = self.inactive_processes.require_mut(waiter_id);
             if waiter.status != ProcStatus::Blocked(BlockReason::Blackhole(global_index)) {
                 solveig_base::ice!("global blackhole waiter has a mismatched process status");
             }

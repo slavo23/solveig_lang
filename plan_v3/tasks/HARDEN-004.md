@@ -15,10 +15,10 @@ safe when slots are reused, and total scheduler growth is bounded.
 
 ## Acceptance criteria
 
-- [ ] Ten thousand completed trivial threads do not retain proportional stack
+- [x] Ten thousand completed trivial threads do not retain proportional stack
       capacity.
-- [ ] Stale thread identities cannot address a reused process.
-- [ ] Resource exhaustion is deterministic and catchable at the documented
+- [x] Stale thread identities cannot address a reused process.
+- [x] Resource exhaustion is deterministic and catchable at the documented
       boundary.
-- [ ] Existing scheduler fairness and structured-concurrency tests pass.
-- [ ] The `vm-runtime` profile passes.
+- [x] Existing scheduler fairness and structured-concurrency tests pass.
+- [x] The `vm-runtime` profile passes.

@@ -137,16 +137,26 @@ data Defect =
   | IntegerOverflow
   | StackExhausted
   | HeapExhausted
+  | ProcessExhausted
+  | SchedulerExhausted
 ```
 
 `error message` raises `Error message`. Integral division and remainder raise
 `DivisionByZero` for a zero divisor. Checked `Int` addition, subtraction,
 multiplication, negation, absolute value, division, and exponentiation raise
 `IntegerOverflow` when the exact result is outside the signed 64-bit range.
-Use `BigInt` when growth is an ordinary part of the domain. The VM raises `StackExhausted` or
-`HeapExhausted` before exceeding its managed process-stack or live-object
+Use `BigInt` when growth is an ordinary part of the domain. The VM raises
+`StackExhausted` or `HeapExhausted` at its managed process-stack or live-object
 ceiling. Heap exhaustion is reported only after a full collection confirms
 that the retained live set is still at the ceiling.
+
+`spawn` is the resource-admission boundary for green threads. It raises
+`ProcessExhausted` when another child would exceed the live-process count and
+`SchedulerExhausted` when the child would exceed the accounted scheduler
+storage budget. In either case no child is created, so a `catchDefect` around
+the spawning action can report the failure or apply backpressure without a
+partially started thread. The defaults and environment overrides are described
+in [The Virtual Machine](vm.md#blocking-io-workers).
 
 A defect unwinds calls, IO binds, and typed-error handlers until it finds an
 installed `catchDefect` scope. `catchError` cannot catch it. If no defect scope
@@ -162,6 +172,8 @@ reportDefect defect =
         | IntegerOverflow => printLine "integer overflow"
         | StackExhausted => printLine "stack exhausted"
         | HeapExhausted => printLine "heap exhausted"
+        | ProcessExhausted => printLine "too many threads"
+        | SchedulerExhausted => printLine "scheduler storage exhausted"
 
 divide : Task ()
 divide =

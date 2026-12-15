@@ -18,19 +18,20 @@ impl Interpreter<'_> {
                 "killThread expected a ThreadId".to_string(),
             ));
         };
-        let target = ProcessId::from_raw(RawIdx::from(raw));
+        let target = ProcessId::from_u64(raw);
         if target == self.id {
             self.interrupted.get_or_insert(Interruption::Killed);
             return Ok(());
         }
 
-        if raw as usize >= self.inactive_processes.len() {
+        if !self.inactive_processes.contains(target) {
             return Ok(());
         }
-        let status = self.inactive_processes[target].status.clone();
+        let status = self.inactive_processes.require(target).status.clone();
         match status {
             ProcStatus::Runnable => {
-                self.inactive_processes[target]
+                self.inactive_processes
+                    .require_mut(target)
                     .interrupted
                     .get_or_insert(Interruption::Killed);
             }
@@ -41,7 +42,7 @@ impl Interpreter<'_> {
                     BlockReason::Blackhole(global) => self.remove_blackhole_waiter(global, target),
                     BlockReason::Timer(deadline) => self.timers.cancel(target, deadline),
                 }
-                let process = &mut self.inactive_processes[target];
+                let process = self.inactive_processes.require_mut(target);
                 process.interrupted.get_or_insert(Interruption::Killed);
                 // Blocking operations are interruptible even inside `mask`;
                 // accepting the interruption abandons the masked scope.
@@ -266,7 +267,7 @@ impl Interpreter<'_> {
         };
 
         for waiter_id in waiters {
-            let waiter = &mut self.inactive_processes[waiter_id];
+            let waiter = self.inactive_processes.require_mut(waiter_id);
             if waiter.status != ProcStatus::Blocked(BlockReason::Blackhole(global)) {
                 solveig_base::ice!("abandoned global waiter had a mismatched status")
             }

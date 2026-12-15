@@ -211,6 +211,14 @@ impl Interpreter<'_> {
                 CtorRuntimeRole::PreludeDefectHeapExhausted,
                 "heap exhaustion",
             ),
+            DefectKind::ProcessExhausted => VmCtx::new(self).nullary_ctor(
+                CtorRuntimeRole::PreludeDefectProcessExhausted,
+                "process exhaustion",
+            ),
+            DefectKind::SchedulerExhausted => VmCtx::new(self).nullary_ctor(
+                CtorRuntimeRole::PreludeDefectSchedulerExhausted,
+                "scheduler exhaustion",
+            ),
         }
     }
 
@@ -243,7 +251,7 @@ impl Interpreter<'_> {
         *slot = GlobalSlot::Failed(error.clone());
 
         for waiter_id in waiters {
-            let waiter = &mut self.inactive_processes[waiter_id];
+            let waiter = self.inactive_processes.require_mut(waiter_id);
             if waiter.status
                 != ProcStatus::Blocked(BlockReason::Blackhole(GlobalIndex(global_index)))
             {

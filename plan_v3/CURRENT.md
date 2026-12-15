@@ -4,13 +4,13 @@
 
 ## Active task
 
-**HARDEN-004 — Process lifecycle and scheduler memory reclamation**
+**HARDEN-005 — Total runtime resource accounting**
 
 - Status: `active`
 - Authority: `autonomous`
 - Validation profile: `vm-runtime`
-- Task packet: [`plan_v3/tasks/HARDEN-004.md`](tasks/HARDEN-004.md)
-- Checkpoint: [`plan_v3/checkpoints/HARDEN-004.md`](checkpoints/HARDEN-004.md)
+- Task packet: [`plan_v3/tasks/HARDEN-005.md`](tasks/HARDEN-005.md)
+- Checkpoint: [`plan_v3/checkpoints/HARDEN-005.md`](checkpoints/HARDEN-005.md)
 
 ### Required context
 
@@ -24,4 +24,4 @@ None. Proceed without asking for additional approval.
 
 Run `cargo xtask agent status` to inspect the worktree and `cargo xtask agent verify` only after every acceptance criterion is satisfied.
 
-Last completed task: `HARDEN-003`.
+Last completed task: `HARDEN-004`.

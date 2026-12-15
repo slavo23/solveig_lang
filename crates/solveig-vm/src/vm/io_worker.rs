@@ -756,7 +756,7 @@ impl IoSubsystem {
 
     pub(super) fn report_thread_failure(
         &self,
-        thread_id: u32,
+        thread_id: u64,
         error: &RuntimeError,
     ) -> Result<(), RuntimeError> {
         let Some(worker) = self.workers.get(STDERR_WORKER) else {

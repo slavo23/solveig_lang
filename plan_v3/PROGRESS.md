@@ -9751,3 +9751,60 @@ Next: HARDEN-004 — Process lifecycle and scheduler memory reclamation. Replace
 large eager process capacities with measured/lazy storage, reclaim terminal
 execution state, make identity reuse safe, bound scheduler resources with
 structured defects, and add spawn/finish retention regressions.
+
+### 2026-12-15 — HARDEN-004 PROCESS LIFECYCLE AND SCHEDULER RECLAMATION DONE
+
+Did: Replaced the VM's append-only process arena with a runtime-owned
+`ProcessTable` that separates monotonic `ProcessId(u64)` identity from reusable
+`ProcessSlot` storage. A stale language `ThreadId` is now a harmless miss even
+after its old slot is reused. Process stacks, continuations, binding buffers,
+and temporary-root buffers start with zero capacity. Once a non-main terminal
+outcome has been reported or otherwise handled, the scheduler drops the
+process and releases its execution vectors; terminal blackhole waiters are
+swept as well. Terminal `main` remains stored until structured sibling
+shutdown completes so its returned value stays rooted.
+
+Added deterministic transactional admission at `spawn`. The default live
+process ceiling is 65,536 and the default accounted scheduler-storage ceiling
+is 256 MiB, configurable with positive decimal `SOLVEIG_PROCESS_LIMIT` and
+`SOLVEIG_SCHEDULER_MEMORY_LIMIT`. Accounting covers process slots, stable-id
+map capacity, the free-slot list, the run queue, and live execution-vector
+capacities. A rejected spawn creates no observable child and raises the new
+catchable Prelude defect `ProcessExhausted` or `SchedulerExhausted`; the
+existing per-process stack and heap limits remain separate. The implementation
+uses the existing scheduler, defect unwinder, GC roots, interruption paths,
+and structured-concurrency cleanup, with no second timer, scheduler, or global
+mutable state.
+
+Added regressions proving that 10,000 completed trivial threads retain only
+`main`, allocate no eager execution buffers, and stay far below the former
+eager-capacity baseline; that a retired physical slot is reused without
+reusing identity and a stale kill cannot affect its replacement; and that
+both admission failures roll back without leaking a process or queue entry.
+Language-level tests catch each new defect under forced limits, and defect
+fixtures/goldens cover the expanded closed Prelude domain.
+
+Evidence: the fingerprint-bound `vm-runtime` profile in
+`plan_v3/evidence/HARDEN-004.toml` passes normal VM tests (69 active, one child
+fixture ignored), the release bytecode verifier (7), VM GC stress (69 active),
+the authoritative complete repository gate (5 conformance tests, 166
+comprehensive integration tests, and every workspace unit, formatter, package,
+and LSP target), Rust formatting, repository-wide all-target/all-feature
+Clippy with warnings denied, and `git diff --check`. Changed Solveig sources
+round-trip through the formatter and no `.snap.new` remains. The first strict
+Clippy pass identified panic-capable custom indexing; all production and test
+callers now use the same checked typed process accessors. Benchmarks were not
+run because the task makes no performance claim. No commit was made.
+
+Architecture/registry/library audit: Decision #181 owns the stable-identity,
+reusable-slot, reclamation, accounting, and spawn-recovery contract.
+ARCHITECTURE and TYPE_REGISTRY record `ProcessId`, `ProcessSlot`,
+`ProcessTable`, lazy `Process` storage, terminal rooting, and the expanded
+`DefectKind`. The VM no longer depends on `la-arena`; LIBRARIES retains it only
+for the syntax and AST arenas. No dependency was added.
+
+Next: HARDEN-005 — Total runtime resource accounting. Extend deterministic
+accounting beyond scheduler-owned process storage to every remaining retained
+runtime resource, define one coherent exhaustion contract, and add adversarial
+recovery tests without duplicating the existing heap, stack, scheduler, timer,
+or IO ownership machinery.
