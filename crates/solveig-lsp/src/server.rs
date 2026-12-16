@@ -32,10 +32,11 @@ use async_lsp::router::Router;
 use async_lsp::{ClientSocket, ErrorCode, LanguageServer, MainLoop, ResponseError};
 use solveig_base::PositionEncoding;
 use solveig_ide::SourceEditError;
+use tokio::sync::Semaphore;
 
 use crate::semantic_tokens::semantic_tokens_legend;
 use crate::server_config::{formatting_width, server_config_from_initialize};
-use crate::workspace::{ServerConfig, ServerState, WorkspaceSnapshot, check_workspaces};
+use crate::workspace::{CompilerState, ServerConfig, ServerState, WorkspaceSnapshot};
 
 const CHECK_DEBOUNCE: Duration = Duration::from_millis(150);
 
@@ -66,6 +67,8 @@ pub fn run_stdio_blocking() -> std::io::Result<()> {
 pub struct LspServer {
     client: ClientSocket,
     state: Arc<Mutex<ServerState>>,
+    compiler: Arc<Mutex<CompilerState>>,
+    check_slot: Arc<Semaphore>,
     revision: Arc<AtomicU64>,
 }
 
@@ -75,6 +78,8 @@ impl LspServer {
         Self {
             client,
             state: Arc::new(Mutex::new(ServerState::new(PositionEncoding::default()))),
+            compiler: Arc::new(Mutex::new(CompilerState::default())),
+            check_slot: Arc::new(Semaphore::new(1)),
             revision: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -89,6 +94,8 @@ impl LspServer {
 
     fn schedule_check(&self, revision: u64) {
         let state_ref = Arc::clone(&self.state);
+        let compiler_ref = Arc::clone(&self.compiler);
+        let check_slot = Arc::clone(&self.check_slot);
         let revision_ref = Arc::clone(&self.revision);
         let client = self.client.clone();
 
@@ -103,11 +110,35 @@ impl LspServer {
                 return;
             }
 
+            let Ok(permit) = check_slot.acquire_owned().await else {
+                return;
+            };
+            if revision_ref.load(Ordering::SeqCst) != revision {
+                return;
+            }
+
             let (encoding, config, plan) = {
                 let state = lock_state(&state_ref);
                 state.check_context()
             };
-            let outcomes = check_workspaces(plan, encoding, config);
+            let check_revision = Arc::clone(&revision_ref);
+            let checked = tokio::task::spawn_blocking(move || {
+                let outcomes =
+                    lock_compiler(&compiler_ref).check_workspaces(plan, encoding, config, || {
+                        check_revision.load(Ordering::SeqCst) != revision
+                    });
+                drop(permit);
+                outcomes
+            })
+            .await;
+            let outcomes = match checked {
+                Ok(Some(outcomes)) => outcomes,
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::error!(%error, "Solveig compiler worker failed");
+                    return;
+                }
+            };
 
             let publications = {
                 let mut state = lock_state(&state_ref);
@@ -116,6 +147,8 @@ impl LspServer {
                 }
 
                 state.pending_check = None;
+                #[cfg(all(test, feature = "ide-tests"))]
+                state.record_completed_revision(revision);
                 state.finish_check(outcomes)
             };
 
@@ -166,6 +199,7 @@ impl LanguageServer for LspServer {
     }
 
     fn shutdown(&mut self, (): ()) -> LspFuture<()> {
+        self.bump_revision();
         let mut state = lock_state(&self.state);
         if let Some(handle) = state.pending_check.take() {
             handle.abort();
@@ -175,6 +209,7 @@ impl LanguageServer for LspServer {
     }
 
     fn exit(&mut self, (): ()) -> NotifyResult {
+        self.bump_revision();
         let mut state = lock_state(&self.state);
         if let Some(handle) = state.pending_check.take() {
             handle.abort();
@@ -565,6 +600,12 @@ fn publish_diagnostics(
 
 fn lock_state(state: &Mutex<ServerState>) -> MutexGuard<'_, ServerState> {
     state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_compiler(compiler: &Mutex<CompilerState>) -> MutexGuard<'_, CompilerState> {
+    compiler
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

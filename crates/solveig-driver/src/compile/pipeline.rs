@@ -23,7 +23,11 @@ impl Compilation {
     pub(super) fn check_project_modules(
         &mut self,
         verify_core: bool,
-    ) -> Result<CheckProjectOutcome, DriverError> {
+        should_cancel: &impl Fn() -> bool,
+    ) -> Result<Option<CheckProjectOutcome>, DriverError> {
+        if should_cancel() {
+            return Ok(None);
+        }
         let entry_file = find_entry_file(
             &self.project_root,
             self.entry_file.as_deref(),
@@ -36,19 +40,22 @@ impl Compilation {
             Err(ProjectError::Driver(error)) => return Err(error),
             Err(ProjectError::Resolve(error)) => {
                 push_resolve_errors(&self.session, None, vec![error]);
-                return Ok(CheckProjectOutcome {
+                return Ok(Some(CheckProjectOutcome {
                     snapshot: None,
                     phase: Some(FrontendPhase::Resolve),
                     freshly_checked_modules: Vec::new(),
                     reused_modules: Vec::new(),
-                });
+                }));
             }
         };
+        if should_cancel() {
+            return Ok(None);
+        }
         let parsed = parse_project(&project);
 
         if self.session.diagnostics().has_errors() {
             let source_files = self.session.source_map().files().to_vec();
-            return Ok(CheckProjectOutcome {
+            return Ok(Some(CheckProjectOutcome {
                 snapshot: Some(empty_compilation_snapshot(
                     source_root,
                     project,
@@ -59,7 +66,10 @@ impl Compilation {
                 phase: Some(FrontendPhase::Parse),
                 freshly_checked_modules: Vec::new(),
                 reused_modules: Vec::new(),
-            });
+            }));
+        }
+        if should_cancel() {
+            return Ok(None);
         }
 
         let order = match module_order_checked(&self.session, &project) {
@@ -67,7 +77,7 @@ impl Compilation {
             Err(error) => {
                 push_resolve_errors(&self.session, Some(&project.module_table), vec![error]);
                 let source_files = self.session.source_map().files().to_vec();
-                return Ok(CheckProjectOutcome {
+                return Ok(Some(CheckProjectOutcome {
                     snapshot: Some(empty_compilation_snapshot(
                         source_root,
                         project,
@@ -78,9 +88,12 @@ impl Compilation {
                     phase: Some(FrontendPhase::Resolve),
                     freshly_checked_modules: Vec::new(),
                     reused_modules: Vec::new(),
-                });
+                }));
             }
         };
+        if should_cancel() {
+            return Ok(None);
+        }
         let reusable_modules = self
             .package_cache
             .as_ref()
@@ -99,7 +112,7 @@ impl Compilation {
             Err(errors) => {
                 push_resolve_errors(&self.session, Some(&project.module_table), errors);
                 let source_files = self.session.source_map().files().to_vec();
-                return Ok(CheckProjectOutcome {
+                return Ok(Some(CheckProjectOutcome {
                     snapshot: Some(empty_compilation_snapshot(
                         source_root,
                         project,
@@ -110,17 +123,34 @@ impl Compilation {
                     phase: Some(FrontendPhase::Resolve),
                     freshly_checked_modules: Vec::new(),
                     reused_modules: Vec::new(),
-                });
+                }));
             }
         };
-        let resolve_phase = state.resolve_all(&order);
+        let resolve_phase = match state.resolve_all(&order, should_cancel) {
+            ControlFlow::Continue(phase) => phase,
+            ControlFlow::Break(()) => return Ok(None),
+        };
+        if should_cancel() {
+            return Ok(None);
+        }
         let coherence_phase = resolve_phase
             .is_none()
             .then(|| state.validate_instance_graph(&order))
             .flatten();
-        let check_phase = (resolve_phase.is_none() && coherence_phase.is_none())
-            .then(|| state.check_all(&order))
-            .flatten();
+        if should_cancel() {
+            return Ok(None);
+        }
+        let check_phase = if resolve_phase.is_none() && coherence_phase.is_none() {
+            match state.check_all(&order, should_cancel) {
+                ControlFlow::Continue(phase) => phase,
+                ControlFlow::Break(()) => return Ok(None),
+            }
+        } else {
+            None
+        };
+        if should_cancel() {
+            return Ok(None);
+        }
         let phase = [resolve_phase, coherence_phase, check_phase]
             .into_iter()
             .flatten()
@@ -133,12 +163,12 @@ impl Compilation {
             self.package_cache = Some(package_cache);
         }
 
-        Ok(CheckProjectOutcome {
+        Ok(Some(CheckProjectOutcome {
             snapshot: Some(snapshot),
             phase,
             freshly_checked_modules,
             reused_modules,
-        })
+        }))
     }
 }
 

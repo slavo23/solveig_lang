@@ -14,8 +14,8 @@ consuming useful work, and only the latest revision publishes diagnostics.
 
 ## Acceptance criteria
 
-- [ ] Hover or a lightweight request remains responsive during a slow check.
-- [ ] Aborted revisions cannot publish diagnostics.
-- [ ] Repeated edits do not accumulate compiler workers or retained snapshots.
-- [ ] The existing 1,000-edit endurance property remains green.
-- [ ] The `lsp-retained` profile passes.
+- [x] Hover or a lightweight request remains responsive during a slow check.
+- [x] Aborted revisions cannot publish diagnostics.
+- [x] Repeated edits do not accumulate compiler workers or retained snapshots.
+- [x] The existing 1,000-edit endurance property remains green.
+- [x] The `lsp-retained` profile passes.

@@ -4,6 +4,7 @@
 use solveig_base::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
+use std::ops::ControlFlow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,9 +96,9 @@ mod show_entry;
 use builtins::driver_builtin_api;
 use compilation::CheckedProject;
 pub use compilation::{
-    CheckResult, Compilation, CompilationSnapshot, CompileOptions, ModuleResolveErrors,
-    ProjectDocs, ProjectSchemes, checked_project_docs, checked_project_schemes,
-    compile_and_run_project, compile_and_run_project_with_options,
+    CheckResult, CheckStatus, Compilation, CompilationSnapshot, CompileOptions,
+    ModuleResolveErrors, ProjectDocs, ProjectSchemes, checked_project_docs,
+    checked_project_schemes, compile_and_run_project, compile_and_run_project_with_options,
     compile_and_run_project_with_options_and_args, run_project_capture,
     run_project_capture_with_stdin, run_project_capture_with_stdin_and_args,
 };

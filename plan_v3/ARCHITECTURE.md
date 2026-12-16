@@ -133,6 +133,13 @@ JSON.
 language knowledge**. If you find yourself computing something about Solveig
 here, it belongs in `solveig-ide`.
 
+The current-thread protocol loop owns only lightweight document inputs and
+completed immutable snapshots. Mutable `Compilation`s live in one off-thread
+compiler lane behind a single admission permit. A monotonic revision cancels
+obsolete work cooperatively at driver-owned frontend boundaries; only the
+current revision may replace a snapshot or publish diagnostics. Editor requests
+continue to read the last completed snapshot while a check is active.
+
 **`solveig`** — the CLI: argument parsing, choosing what to run, rendering
 diagnostics via `solveig-report`, and applying the VM's returned `ExitStatus` to
 the host process. Thin.

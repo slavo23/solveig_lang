@@ -1,0 +1,86 @@
+task = "HARDEN-006"
+profile = "lsp-retained"
+workspace_fingerprint = "444bf38cea6642c518b25ec90ab93db0f90c9fdb"
+unix_timestamp = 1797430773
+passed = true
+
+[[commands]]
+program = "cargo"
+args = [
+    "xtask",
+    "test",
+    "ide",
+]
+duration_milliseconds = 114402
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "test",
+    "-p",
+    "solveig-lsp",
+    "--features",
+    "ide-tests",
+    "repeated_document_edits_keep_retained_lsp_state_bounded_stress",
+    "--",
+    "--ignored",
+]
+duration_milliseconds = 226217
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "xtask",
+    "test",
+    "all",
+]
+duration_milliseconds = 225529
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "fmt",
+    "--all",
+    "--",
+    "--check",
+]
+duration_milliseconds = 1388
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "clippy",
+    "--workspace",
+    "--all-targets",
+    "--all-features",
+    "--",
+    "-D",
+    "warnings",
+]
+duration_milliseconds = 14612
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "git"
+args = [
+    "diff",
+    "--check",
+]
+duration_milliseconds = 113
+passed = true
+
+[commands.environment]

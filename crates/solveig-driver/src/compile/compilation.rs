@@ -16,6 +16,13 @@ pub struct Compilation {
     check_result: CheckResult,
 }
 
+/// Reports whether a cancellable frontend check completed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckStatus<T> {
+    Completed(T),
+    Cancelled,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CheckResult {
     diagnostics: Vec<Diagnostic>,
@@ -312,13 +319,30 @@ impl Compilation {
     }
 
     pub fn check(&mut self, verify_core: bool) -> Result<&CheckResult, DriverError> {
+        match self.check_cancellable(verify_core, || false)? {
+            CheckStatus::Completed(result) => Ok(result),
+            CheckStatus::Cancelled => {
+                solveig_base::ice!("unconditionally enabled frontend check was cancelled")
+            }
+        }
+    }
+
+    /// Checks a project while allowing callers to stop obsolete work at safe phase boundaries.
+    pub fn check_cancellable(
+        &mut self,
+        verify_core: bool,
+        should_cancel: impl Fn() -> bool,
+    ) -> Result<CheckStatus<&CheckResult>, DriverError> {
         self.snapshot = None;
         self.checked_project = None;
         self.retained_verify_core = None;
+        self.check_result = CheckResult::default();
         self.session.diagnostics().drain();
         self.names = Names::new();
 
-        let outcome = self.check_project_modules(verify_core)?;
+        let Some(outcome) = self.check_project_modules(verify_core, &should_cancel)? else {
+            return Ok(CheckStatus::Cancelled);
+        };
         let diagnostics = self.session.diagnostics().sorted_by_file_and_span();
         let modules = outcome
             .snapshot
@@ -347,7 +371,7 @@ impl Compilation {
         };
         self.retained_verify_core = Some(verify_core);
 
-        Ok(&self.check_result)
+        Ok(CheckStatus::Completed(&self.check_result))
     }
 
     pub fn ensure_checked(&mut self, verify_core: bool) -> Result<&CheckResult, DriverError> {

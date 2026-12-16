@@ -277,11 +277,18 @@ impl<'a> FrontendState<'a> {
         )
     }
 
-    fn resolve_all(&mut self, order: &[ModuleName]) -> Option<FrontendPhase> {
+    fn resolve_all(
+        &mut self,
+        order: &[ModuleName],
+        should_cancel: &impl Fn() -> bool,
+    ) -> ControlFlow<(), Option<FrontendPhase>> {
         let mut failed_modules = FxHashSet::default();
         let mut first_failure: Option<FrontendPhase> = None;
 
         for module_name in order {
+            if should_cancel() {
+                return ControlFlow::Break(());
+            }
             let Some(module_id) = self.project.module_table.id(module_name) else {
                 solveig_base::ice!("resolved module order referenced unknown module");
             };
@@ -319,16 +326,26 @@ impl<'a> FrontendState<'a> {
             }
         }
 
+        if should_cancel() {
+            return ControlFlow::Break(());
+        }
         self.rebuild_instance_defs(order);
 
-        first_failure
+        ControlFlow::Continue(first_failure)
     }
 
-    fn check_all(&mut self, order: &[ModuleName]) -> Option<FrontendPhase> {
+    fn check_all(
+        &mut self,
+        order: &[ModuleName],
+        should_cancel: &impl Fn() -> bool,
+    ) -> ControlFlow<(), Option<FrontendPhase>> {
         let mut failed_modules = FxHashSet::default();
         let mut first_failure: Option<FrontendPhase> = None;
 
         for module_name in order {
+            if should_cancel() {
+                return ControlFlow::Break(());
+            }
             let Some(module_id) = self.project.module_table.id(module_name) else {
                 solveig_base::ice!("checked module order referenced unknown module");
             };
@@ -405,7 +422,7 @@ impl<'a> FrontendState<'a> {
             }
         }
 
-        first_failure
+        ControlFlow::Continue(first_failure)
     }
 
     fn collect_imported_class_param_kind_ids(

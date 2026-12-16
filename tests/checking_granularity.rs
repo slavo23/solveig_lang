@@ -5,13 +5,14 @@
     reason = "integration tests use panic messages to explain fixture setup failures"
 )]
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use solveig_base::Severity;
-use solveig_driver::{CheckResult, Compilation};
+use solveig_driver::{CheckResult, CheckStatus, Compilation};
 
 use crate::support;
 
@@ -151,6 +152,44 @@ valueC = 4
         module_set(result.freshly_checked_modules())
     };
     assert_eq!(root_fresh, expected_modules(["a", "c", "main"]));
+
+    drop(project_root);
+}
+
+#[test]
+fn cancelled_check_stops_between_modules_and_preserves_incremental_reuse() {
+    let project_root = write_granularity_project("cancelled_check");
+    let mut compilation = Compilation::new(&project_root);
+    let initial = compilation.check(true).expect("initial check should run");
+    assert!(initial.success(), "initial check should succeed");
+
+    compilation.set_overlay(
+        "src/c.sv",
+        r#"valueC : Int
+valueC = 4
+"#,
+    );
+    let cancellation_polls = Cell::new(0);
+    let status = compilation
+        .check_cancellable(true, || {
+            let next = cancellation_polls.get() + 1;
+            cancellation_polls.set(next);
+            next >= 6
+        })
+        .expect("cancellable check should not fail");
+
+    assert!(matches!(status, CheckStatus::Cancelled));
+    assert!(cancellation_polls.get() >= 6);
+    assert!(compilation.snapshot().is_none());
+
+    let completed = compilation
+        .check(true)
+        .expect("check after cancellation should run");
+    assert!(
+        completed.success(),
+        "check after cancellation should succeed"
+    );
+    assert!(module_set(completed.reused_modules()).contains("b"));
 
     drop(project_root);
 }

@@ -9861,3 +9861,52 @@ Next: HARDEN-006 — Responsive cancellable LSP checks. Move compilation off the
 protocol loop, make obsolete revisions cancellable between compiler phases,
 publish diagnostics only for the latest revision, and preserve bounded retained
 state under burst edits and the 1,000-edit endurance gate.
+
+### 2026-12-16 — HARDEN-006 RESPONSIVE CANCELLABLE LSP CHECKS DONE
+
+Did: Removed synchronous compilation and mutable compiler workspaces from the
+current-thread async protocol path. `ServerState` now owns only lightweight
+open-document inputs, diagnostic URI history, and completed immutable
+snapshots. One separately owned `CompilerState` retains incremental
+`Compilation`s and is entered only from `spawn_blocking` after acquiring a
+single Tokio semaphore permit. Debouncing retains one latest waiting task;
+superseding revisions abort that waiter without creating another blocking job,
+while one already active compiler job remains uniquely bounded.
+
+Added cooperative driver cancellation through `CheckStatus<T>` and
+`Compilation::check_cancellable`. The frontend polls before and after project
+load, parse, module ordering, resolution, instance coherence, and typechecking,
+and between modules during resolution and checking. Cancellation installs no
+partial `CheckResult`, snapshot, or package cache. The existing revision guard
+still runs immediately before completed snapshots and diagnostics are
+published, and shutdown/exit invalidate active work. An individual operation
+inside one module or phase deliberately runs to its next invariant-safe
+boundary rather than being asynchronously preempted.
+
+Added deterministic regressions that block compiler entry while proving hover
+is served from the last completed snapshot, issue 32 replacement revisions,
+and prove only one active plus one latest waiting check is retained and only the
+latest revision completes. A driver regression cancels during module traversal,
+then proves the next complete check succeeds with unaffected incremental reuse.
+The existing 1,000-edit retained-state test passes in 212.92 seconds.
+
+Evidence: the fingerprint-bound `lsp-retained` profile passes the focused IDE
+tier, the explicit 1,000-edit retained-state endurance gate, the authoritative
+complete repository gate, Rust formatting, repository-wide all-target/all-
+feature Clippy with warnings denied, and `git diff --check`. Focused validation
+also passes the full LSP suite, the concurrency regression, the driver
+cancellation regression, and strict Clippy for both changed crates. No
+`.snap.new` file remains. VM GC stress and benchmarks were not run because no
+runtime/heap behavior or performance claim changed. No commit was made.
+
+Architecture/registry/library audit: Decision #183 owns the single off-thread
+compiler lane, revision cancellation, latest-only publication, and cooperative
+safe-boundary contract. ARCHITECTURE and TYPE_REGISTRY distinguish protocol
+inputs, compiler-owned workspaces, owned check plans, immutable completed
+snapshots, and cancellable driver results. No dependency was added; Tokio's
+already-approved dependency only enables its `sync` feature, so LIBRARIES is
+unchanged.
+
+Next: HARDEN-007 — Adversarial validation and fuzzing. Add time-bounded malformed
+source and bytecode targets, scheduler/channel/timer/interruption state models,
+GC/IO cancellation stress, and documented advisory/sanitizer/Miri coverage.

@@ -4,7 +4,7 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Instant;
 
 use async_lsp::lsp_types::{
@@ -13,7 +13,8 @@ use async_lsp::lsp_types::{
 };
 use solveig_base::{PositionEncoding, Session, SourceMap, SourcePosition};
 use solveig_driver::{
-    Compilation, CompilationSnapshot, DriverError, SourceProvider, compiler_library_location,
+    CheckStatus, Compilation, CompilationSnapshot, DriverError, SourceProvider,
+    compiler_library_location,
 };
 use solveig_ide::{ProjectSnapshotView, SourceCodeActionCategory, SourceInlayHintConfig};
 use solveig_package::{find_nearest_manifest_path, is_package_root};
@@ -34,13 +35,23 @@ mod editor_features;
 pub(crate) const DEFAULT_FORMAT_LINE_WIDTH: usize = 100;
 
 pub(crate) struct ServerState {
-    workspaces: BTreeMap<PathBuf, Arc<Mutex<Workspace>>>,
+    workspaces: BTreeMap<PathBuf, WorkspaceInput>,
     roots: Vec<PathBuf>,
     previous_diagnostics: BTreeMap<PathBuf, BTreeSet<Url>>,
     published_snapshots: BTreeMap<PathBuf, WorkspaceSnapshot>,
     pub(crate) pending_check: Option<JoinHandle<()>>,
     encoding: PositionEncoding,
     config: ServerConfig,
+    #[cfg(all(test, feature = "ide-tests"))]
+    test_compiler: CompilerState,
+    #[cfg(all(test, feature = "ide-tests"))]
+    completed_revisions: Vec<u64>,
+}
+
+#[derive(Clone)]
+struct WorkspaceInput {
+    first_file: PathBuf,
+    open_files: BTreeMap<PathBuf, String>,
 }
 
 pub(crate) struct Workspace {
@@ -49,6 +60,11 @@ pub(crate) struct Workspace {
     compilation: Compilation,
     open_files: BTreeMap<PathBuf, String>,
     poisoned: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct CompilerState {
+    workspaces: BTreeMap<PathBuf, Workspace>,
 }
 
 #[derive(Clone)]
@@ -63,7 +79,8 @@ pub(crate) struct WorkspaceSnapshot {
 #[derive(Clone)]
 pub(crate) struct WorkspaceCheckPlan {
     root: PathBuf,
-    workspace: Arc<Mutex<Workspace>>,
+    first_file: PathBuf,
+    open_files: BTreeMap<PathBuf, String>,
 }
 
 pub(crate) struct WorkspaceCheckOutcome {
@@ -116,6 +133,10 @@ impl ServerState {
             pending_check: None,
             encoding,
             config,
+            #[cfg(all(test, feature = "ide-tests"))]
+            test_compiler: CompilerState::default(),
+            #[cfg(all(test, feature = "ide-tests"))]
+            completed_revisions: Vec::new(),
         }
     }
 
@@ -126,28 +147,28 @@ impl ServerState {
     pub(crate) fn open_document(&mut self, uri: &Url, text: String) -> Option<()> {
         let path = uri.to_file_path().ok()?;
         let workspace = self.workspace_for_path(&path);
-        lock_workspace(&workspace).open_document(path, text);
+        workspace.open_document(path, text);
         Some(())
     }
 
     pub(crate) fn change_document(&mut self, uri: &Url, text: String) -> Option<()> {
         let path = uri.to_file_path().ok()?;
         let workspace = self.workspace_for_path(&path);
-        lock_workspace(&workspace).change_document(path, text);
+        workspace.change_document(path, text);
         Some(())
     }
 
     pub(crate) fn save_document(&mut self, uri: &Url, text: Option<String>) -> Option<()> {
         let path = uri.to_file_path().ok()?;
         let workspace = self.workspace_for_path(&path);
-        lock_workspace(&workspace).save_document(path, text);
+        workspace.save_document(path, text);
         Some(())
     }
 
     pub(crate) fn close_document(&mut self, uri: &Url) -> Option<()> {
         let path = uri.to_file_path().ok()?;
         let workspace = self.workspace_for_path(&path);
-        lock_workspace(&workspace).close_document(path);
+        workspace.close_document(&path);
         Some(())
     }
 
@@ -157,7 +178,11 @@ impl ServerState {
 
     #[cfg(all(test, feature = "ide-tests"))]
     pub(crate) fn check_all(&mut self) -> Vec<(Url, Vec<Diagnostic>)> {
-        let outcomes = check_workspaces(self.check_plan(), self.encoding, self.config);
+        let plan = self.check_plan();
+        let outcomes = self
+            .test_compiler
+            .check_workspaces(plan, self.encoding, self.config, || false)
+            .expect("an unconditionally enabled test check cannot be cancelled");
         self.finish_check(outcomes)
     }
 
@@ -172,7 +197,8 @@ impl ServerState {
             .iter()
             .map(|(root, workspace)| WorkspaceCheckPlan {
                 root: root.clone(),
-                workspace: Arc::clone(workspace),
+                first_file: workspace.first_file.clone(),
+                open_files: workspace.open_files.clone(),
             })
             .collect()
     }
@@ -217,13 +243,22 @@ impl ServerState {
         self.previous_diagnostics.values().map(BTreeSet::len).sum()
     }
 
-    fn workspace_for_path(&mut self, path: &Path) -> Arc<Mutex<Workspace>> {
+    #[cfg(all(test, feature = "ide-tests"))]
+    pub(crate) fn record_completed_revision(&mut self, revision: u64) {
+        self.completed_revisions.push(revision);
+    }
+
+    #[cfg(all(test, feature = "ide-tests"))]
+    pub(crate) fn completed_revisions(&self) -> &[u64] {
+        &self.completed_revisions
+    }
+
+    fn workspace_for_path(&mut self, path: &Path) -> &mut WorkspaceInput {
         let root = self.workspace_root_for_path(path);
 
         self.workspaces
             .entry(root)
-            .or_insert_with_key(|root| Arc::new(Mutex::new(Workspace::new(root, path))))
-            .clone()
+            .or_insert_with(|| WorkspaceInput::new(path))
     }
 
     fn workspace_root_for_path(&self, path: &Path) -> PathBuf {
@@ -263,6 +298,33 @@ impl ServerState {
     }
 }
 
+impl WorkspaceInput {
+    fn new(first_file: &Path) -> Self {
+        Self {
+            first_file: first_file.to_path_buf(),
+            open_files: BTreeMap::new(),
+        }
+    }
+
+    fn open_document(&mut self, path: PathBuf, text: String) {
+        self.open_files.insert(path, text);
+    }
+
+    fn change_document(&mut self, path: PathBuf, text: String) {
+        self.open_files.insert(path, text);
+    }
+
+    fn save_document(&mut self, path: PathBuf, text: Option<String>) {
+        if let Some(text) = text {
+            self.open_files.insert(path, text);
+        }
+    }
+
+    fn close_document(&mut self, path: &Path) {
+        self.open_files.remove(path);
+    }
+}
+
 #[cfg(all(test, feature = "ide-tests"))]
 impl ServerState {
     pub(crate) fn hover(&self, uri: &Url, position: Position) -> Option<Hover> {
@@ -294,37 +356,38 @@ impl Workspace {
         }
     }
 
-    fn open_document(&mut self, path: PathBuf, text: String) {
-        self.open_files.insert(path.clone(), text.clone());
-        self.compilation.set_overlay(path, text);
-    }
-
-    fn change_document(&mut self, path: PathBuf, text: String) {
-        self.open_files.insert(path.clone(), text.clone());
-        self.compilation.set_overlay(path, text);
-    }
-
-    fn save_document(&mut self, path: PathBuf, text: Option<String>) {
-        if let Some(text) = text {
-            self.open_files.insert(path.clone(), text.clone());
-            self.compilation.set_overlay(path, text);
+    fn synchronize_open_files(&mut self, open_files: BTreeMap<PathBuf, String>) {
+        for path in self
+            .open_files
+            .keys()
+            .filter(|path| !open_files.contains_key(*path))
+        {
+            self.compilation.clear_overlay(path);
         }
+        for (path, text) in &open_files {
+            if self.open_files.get(path) != Some(text) {
+                self.compilation.set_overlay(path, text.clone());
+            }
+        }
+        self.open_files = open_files;
     }
 
-    fn close_document(&mut self, path: PathBuf) {
-        self.open_files.remove(&path);
-        self.compilation.clear_overlay(path);
-    }
-
-    fn check(&mut self, encoding: PositionEncoding, config: ServerConfig) -> WorkspaceCheckOutcome {
+    fn check(
+        &mut self,
+        encoding: PositionEncoding,
+        config: ServerConfig,
+        should_cancel: &impl Fn() -> bool,
+    ) -> Option<WorkspaceCheckOutcome> {
         if self.poisoned {
             self.rebuild_compilation();
         }
 
         let root = self.root.clone();
         let started = Instant::now();
-        match guarded("workspace check", || self.check_inner(encoding, config)) {
-            Ok(Ok(outcome)) => {
+        match guarded("workspace check", || {
+            self.check_inner(encoding, config, should_cancel)
+        }) {
+            Ok(Ok(Some(outcome))) => {
                 self.poisoned = false;
                 tracing::info!(
                     root = %root.display(),
@@ -332,7 +395,15 @@ impl Workspace {
                     failed = false,
                     "Solveig workspace check completed"
                 );
-                outcome
+                Some(outcome)
+            }
+            Ok(Ok(None)) => {
+                tracing::debug!(
+                    root = %root.display(),
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "Cancelled obsolete Solveig workspace check"
+                );
+                None
             }
             Ok(Err(DriverError::EntryFileMissing { path })) => {
                 tracing::warn!(
@@ -340,12 +411,12 @@ impl Workspace {
                     path = %path.display(),
                     "Solveig workspace entry file is missing"
                 );
-                WorkspaceCheckOutcome {
+                Some(WorkspaceCheckOutcome {
                     root,
                     diagnostics: missing_entry_diagnostic(&path).into_iter().collect(),
                     snapshot: None,
                     failed: false,
-                }
+                })
             }
             Ok(Err(err)) => {
                 tracing::warn!(
@@ -353,21 +424,21 @@ impl Workspace {
                     error = %err,
                     "Solveig workspace check failed before diagnostics were available"
                 );
-                WorkspaceCheckOutcome {
+                Some(WorkspaceCheckOutcome {
                     root,
                     diagnostics: BTreeMap::new(),
                     snapshot: None,
                     failed: true,
-                }
+                })
             }
             Err(LspFailure::Panic) => {
                 self.poisoned = true;
-                WorkspaceCheckOutcome {
+                Some(WorkspaceCheckOutcome {
                     root,
                     diagnostics: BTreeMap::new(),
                     snapshot: None,
                     failed: true,
-                }
+                })
             }
         }
     }
@@ -376,9 +447,13 @@ impl Workspace {
         &mut self,
         encoding: PositionEncoding,
         config: ServerConfig,
-    ) -> Result<WorkspaceCheckOutcome, DriverError> {
+        should_cancel: &impl Fn() -> bool,
+    ) -> Result<Option<WorkspaceCheckOutcome>, DriverError> {
         let (mut diagnostics, source_map, success, fresh, reused) = {
-            let result = self.compilation.check(false)?;
+            let result = match self.compilation.check_cancellable(false, should_cancel)? {
+                CheckStatus::Completed(result) => result,
+                CheckStatus::Cancelled => return Ok(None),
+            };
             (
                 diagnostic_map(result.diagnostics(), result.source_map(), encoding),
                 result.source_map().clone(),
@@ -417,12 +492,12 @@ impl Workspace {
             "Solveig workspace check retained snapshot"
         );
 
-        Ok(WorkspaceCheckOutcome {
+        Ok(Some(WorkspaceCheckOutcome {
             root: self.root.clone(),
             diagnostics,
             snapshot,
             failed: false,
-        })
+        }))
     }
 
     fn rebuild_compilation(&mut self) {
@@ -435,6 +510,34 @@ impl Workspace {
             self.compilation.set_overlay(path, text.clone());
         }
         self.poisoned = false;
+    }
+}
+
+impl CompilerState {
+    pub(crate) fn check_workspaces(
+        &mut self,
+        plan: Vec<WorkspaceCheckPlan>,
+        encoding: PositionEncoding,
+        config: ServerConfig,
+        should_cancel: impl Fn() -> bool,
+    ) -> Option<Vec<WorkspaceCheckOutcome>> {
+        let mut outcomes = Vec::with_capacity(plan.len());
+
+        for item in plan {
+            if should_cancel() {
+                return None;
+            }
+
+            tracing::debug!(root = %item.root.display(), "Checking Solveig workspace");
+            let workspace = self
+                .workspaces
+                .entry(item.root.clone())
+                .or_insert_with(|| Workspace::new(&item.root, &item.first_file));
+            workspace.synchronize_open_files(item.open_files);
+            outcomes.push(workspace.check(encoding, config, &should_cancel)?);
+        }
+
+        Some(outcomes)
     }
 }
 
@@ -638,25 +741,6 @@ impl WorkspaceSnapshot {
         .ok()
         .flatten()
     }
-}
-
-pub(crate) fn check_workspaces(
-    plan: Vec<WorkspaceCheckPlan>,
-    encoding: PositionEncoding,
-    config: ServerConfig,
-) -> Vec<WorkspaceCheckOutcome> {
-    plan.into_iter()
-        .map(|item| {
-            tracing::debug!(root = %item.root.display(), "Checking Solveig workspace");
-            lock_workspace(&item.workspace).check(encoding, config)
-        })
-        .collect()
-}
-
-fn lock_workspace(workspace: &Mutex<Workspace>) -> MutexGuard<'_, Workspace> {
-    workspace
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn guarded<T>(operation: &'static str, f: impl FnOnce() -> T) -> Result<T, LspFailure> {
@@ -909,16 +993,16 @@ pub(crate) mod tests {
 
             let expected = {
                 assert_eq!(
-                    state.workspaces.len(),
+                    state.test_compiler.workspaces.len(),
                     1,
                     "{case_name} should retain exactly one workspace"
                 );
                 let workspace = state
+                    .test_compiler
                     .workspaces
-                    .values()
+                    .values_mut()
                     .next()
                     .unwrap_or_else(|| panic!("{case_name} should retain its workspace"));
-                let mut workspace = lock_workspace(workspace);
                 let result = workspace
                     .compilation
                     .ensure_checked(false)
@@ -1710,7 +1794,6 @@ entry = "main"
             .workspaces
             .get(&root)
             .unwrap_or_else(|| panic!("missing workspace for {}", path.display()));
-        let workspace = lock_workspace(workspace);
         let snapshot = state
             .published_snapshots
             .get(&root)

@@ -97,6 +97,15 @@ fn flush_checks(server: &LspServer) {
     let _publications = state.check_all();
 }
 
+async fn wait_for_pending_check(server: &LspServer) {
+    let handle = lock_state(&server.state).pending_check.take();
+    if let Some(handle) = handle {
+        handle
+            .await
+            .expect("compiler check task should complete without cancellation");
+    }
+}
+
 #[test]
 fn initialize_capabilities_use_full_sync_and_negotiate_utf8() {
     let capabilities = ClientCapabilities {
@@ -692,7 +701,7 @@ main = True
 
     tokio::task::yield_now().await;
     tokio::time::advance(CHECK_DEBOUNCE).await;
-    tokio::task::yield_now().await;
+    wait_for_pending_check(&server).await;
 
     {
         let state = lock_state(&server.state);
@@ -721,7 +730,7 @@ main = 1
 
     tokio::task::yield_now().await;
     tokio::time::advance(CHECK_DEBOUNCE).await;
-    tokio::task::yield_now().await;
+    wait_for_pending_check(&server).await;
 
     {
         let state = lock_state(&server.state);
@@ -731,6 +740,118 @@ main = 1
 
     server.shutdown(()).await.expect("shutdown should succeed");
     drop(project_root);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn slow_obsolete_check_keeps_requests_responsive_and_burst_work_bounded() {
+    let project_root = temp_root("server_cancellation");
+    let source = project_root.join("scratch.sv");
+    let initial = "main : Int\nmain = 1\n";
+    write_source(&source, initial);
+    let uri = Url::from_file_path(&source).expect("test path should become a file URI");
+    let root_uri =
+        Url::from_directory_path(&project_root).expect("test root should become a file URI");
+    let mut server = LspServer::new(ClientSocket::new_closed());
+
+    server
+        .initialize(initialize_params(root_uri))
+        .await
+        .expect("initialize should succeed");
+    assert!(
+        server
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "solveig".to_string(),
+                    version: 1,
+                    text: initial.to_string(),
+                },
+            })
+            .is_continue()
+    );
+    flush_checks(&server);
+
+    let compiler_ref = Arc::clone(&server.compiler);
+    let compiler_entered = Arc::new(std::sync::Barrier::new(2));
+    let compiler_release = Arc::new(std::sync::Barrier::new(2));
+    let entered_ref = Arc::clone(&compiler_entered);
+    let release_ref = Arc::clone(&compiler_release);
+    let compiler_blocker = std::thread::spawn(move || {
+        let _compiler = lock_compiler(&compiler_ref);
+        entered_ref.wait();
+        release_ref.wait();
+    });
+    compiler_entered.wait();
+    assert!(
+        server
+            .did_change(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version: 2,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: "main : Int\nmain = True\n".to_string(),
+                }],
+            })
+            .is_continue()
+    );
+    tokio::task::yield_now().await;
+    tokio::time::advance(CHECK_DEBOUNCE).await;
+    tokio::task::yield_now().await;
+    assert_eq!(server.check_slot.available_permits(), 0);
+
+    let hover = server
+        .hover(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(0, 0),
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        })
+        .await
+        .expect("hover request should complete while the compiler is blocked")
+        .expect("the last completed snapshot should remain queryable");
+    assert!(hover_markup_value(hover).contains("main : Int"));
+
+    for version in 3..=34 {
+        assert!(
+            server
+                .did_change(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version,
+                    },
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: format!("main : Int\nmain = {version}\n"),
+                    }],
+                })
+                .is_continue()
+        );
+    }
+    tokio::task::yield_now().await;
+    tokio::time::advance(CHECK_DEBOUNCE).await;
+    tokio::task::yield_now().await;
+
+    assert_eq!(Arc::strong_count(&server.compiler), 4);
+    assert!(lock_state(&server.state).completed_revisions().is_empty());
+
+    compiler_release.wait();
+    compiler_blocker
+        .join()
+        .expect("compiler blocker thread should exit cleanly");
+    wait_for_pending_check(&server).await;
+
+    let latest_revision = server.revision.load(Ordering::SeqCst);
+    let state = lock_state(&server.state);
+    assert_eq!(state.completed_revisions(), &[latest_revision]);
+    assert_eq!(state.previous_diagnostic_count(), 0);
+    drop(state);
+    assert_eq!(Arc::strong_count(&server.compiler), 1);
+    assert_eq!(server.check_slot.available_permits(), 1);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

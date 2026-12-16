@@ -4459,3 +4459,41 @@ conformance cases and one system smoke. The `xtask` crate has no dependency and
 no production crate depends on it. No compiler/VM stored type, public language
 API, cache, global state, scheduler, timer, runtime behavior, or external
 library changes, so TYPE_REGISTRY.md and LIBRARIES.md remain unchanged.
+
+## #183 — 2026-12-16 — HARDEN-006 — LSP checks use one cancellable off-thread compiler lane
+Context: The async-lsp protocol loop runs on a current-thread Tokio runtime,
+but its debounced task called synchronous workspace compilation directly. Once
+compilation began, aborting the task could not run, document notifications
+waited on the same mutable workspace lock, and burst edits could neither cancel
+obsolete work nor guarantee bounded compiler jobs. Completed immutable
+snapshots already allowed editor requests to avoid mutable compilation, so the
+remaining problem was check ownership rather than IDE query logic.
+
+Decision: Keep protocol/document state and mutable compiler state separate.
+`ServerState` owns latest open-buffer inputs, diagnostic URI sets, and completed
+`WorkspaceSnapshot`s. `CompilerState` solely owns the per-root `Compilation`s.
+A debounced revision must acquire one Tokio semaphore permit before creating a
+`spawn_blocking` job; therefore one compiler job can run and only the latest
+debounced async task can wait. Superseding edits abort that waiter and advance a
+monotonic revision. The blocking job observes the revision through
+`Compilation::check_cancellable`, which polls before and after the load, parse,
+module-order, resolution, coherence, and typecheck boundaries and between
+resolved or checked modules. Cancellation returns `CheckStatus::Cancelled`
+without installing a partial check result, compilation snapshot, or package
+cache. A second revision check remains immediately before snapshot installation
+and diagnostic publication. Shutdown and exit also advance the revision.
+
+Consequences: Hover and every other snapshot-backed request remain available
+while checking is blocked, and document changes never lock a mutable
+`Compilation`. Burst edits retain one active compiler input and one latest
+pending task rather than one blocking worker per edit. Incremental package
+artifacts remain compiler-lane-owned and survive cancellation; clients keep the
+last completed immutable snapshot until a current revision replaces it.
+Cancellation is deliberately cooperative: an individual compiler operation
+inside one module or phase runs to its next safe boundary rather than being
+preempted while its invariants are transient. The implementation adds no
+dependency or compiler thread pool; it only enables Tokio's existing `sync`
+feature for the one permit. Deterministic tests block compiler entry, prove
+request progress and latest-only completion under 32 burst revisions, and prove
+a mid-pipeline cancellation can be followed by a successful incrementally
+reused check.
