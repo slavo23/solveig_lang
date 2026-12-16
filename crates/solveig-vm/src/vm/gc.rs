@@ -133,6 +133,39 @@ impl Interpreter<'_> {
         self.heap.alloc(obj)
     }
 
+    pub(crate) fn alloc_managed_str(&mut self, value: &str) -> Result<Value, RuntimeError> {
+        self.ensure_single_managed_allocation(Heap::byte_value_allocation_size(value.len()))?;
+        Ok(self.heap.alloc_str(value)?)
+    }
+
+    pub(crate) fn alloc_managed_bytes(&mut self, value: &[u8]) -> Result<Value, RuntimeError> {
+        self.ensure_single_managed_allocation(Heap::byte_value_allocation_size(value.len()))?;
+        Ok(self.heap.alloc_bytes(value)?)
+    }
+
+    pub(crate) fn alloc_managed_big_int(
+        &mut self,
+        value: num_bigint::BigInt,
+    ) -> Result<Value, RuntimeError> {
+        self.ensure_single_managed_allocation(Heap::big_int_allocation_size(&value))?;
+        Ok(self.heap.alloc_big_int(value)?)
+    }
+
+    pub(crate) fn ensure_single_managed_payload(
+        &self,
+        value_count: usize,
+    ) -> Result<(), RuntimeError> {
+        self.ensure_single_managed_allocation(Heap::payload_value_allocation_size(value_count))
+    }
+
+    fn ensure_single_managed_allocation(&self, bytes: usize) -> Result<(), RuntimeError> {
+        if bytes > self.managed_heap_limit_bytes {
+            Err(RuntimeError::defect(DefectKind::HeapExhausted))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Reaches the VM's sole suspension boundary and performs pending GC work.
     ///
     /// Following Marlow and Peyton Jones's AOSA GHC runtime chapter, execution
@@ -223,7 +256,9 @@ impl Runtime {
             };
             collect_garbage(&mut self.heap, &mut roots);
         }
-        self.heap.alloc_str(value)
+        self.heap
+            .alloc_str(value)
+            .expect("test string allocation should fit host memory")
     }
 
     pub(super) fn collect_all_process_roots_for_test(&mut self) {

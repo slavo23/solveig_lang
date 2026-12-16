@@ -123,7 +123,7 @@ fn alloc_optional_string(
     };
     let tag = ctx.ctor_tag_with_arity(CtorRuntimeRole::PreludeMaybeJust, 1, builtin)?;
     let checkpoint = ctx.interpreter.process.temporary_roots.len();
-    let value = ctx.alloc_str(value);
+    let value = ctx.alloc_str(value)?;
     ctx.interpreter.process.temporary_roots.push(value);
     ctx.interpreter.safe_point();
     let value = ctx.temporary_root(checkpoint, builtin, "path text");
@@ -140,7 +140,7 @@ fn alloc_path_string(
     path: &Path,
     builtin: &str,
 ) -> Result<Value, RuntimeError> {
-    Ok(ctx.alloc_str(path_to_utf8(path, builtin)?))
+    ctx.alloc_str(path_to_utf8(path, builtin)?)
 }
 
 fn path_to_utf8<'path>(path: &'path Path, builtin: &str) -> Result<&'path str, RuntimeError> {

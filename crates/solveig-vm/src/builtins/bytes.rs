@@ -22,7 +22,7 @@ pub(super) fn string_to_bytes(
             .as_bytes()
             .to_vec()
     };
-    Ok(ctx.alloc_bytes(&bytes))
+    ctx.alloc_bytes(&bytes)
 }
 
 pub(super) fn bytes_to_string(
@@ -42,7 +42,7 @@ pub(super) fn bytes_to_string_replacing(
         let byte_ref = bytes_ref(ctx, id, "bytesToStringReplacing")?;
         String::from_utf8_lossy(ctx.interpreter.heap.bytes_value(id, byte_ref)).into_owned()
     };
-    Ok(ctx.alloc_str(&text))
+    ctx.alloc_str(&text)
 }
 
 pub(super) fn bytes_utf8_valid_prefix(
@@ -129,20 +129,20 @@ pub(super) fn bytes_slice(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Val
         };
         slice.to_vec()
     };
-    Ok(ctx.alloc_bytes(&slice))
+    ctx.alloc_bytes(&slice)
 }
 
 pub(super) fn bytes_append(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
     let mut left = expect_bytes_owned(ctx, args, 0, "bytesAppend")?;
     let right = expect_bytes_owned(ctx, args, 1, "bytesAppend")?;
     left.extend_from_slice(&right);
-    Ok(ctx.alloc_bytes(&left))
+    ctx.alloc_bytes(&left)
 }
 
 pub(super) fn bytes_concat(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
     let values = expect_value(args, 0, "bytesConcat")?;
     let combined = concat_bytes_list(ctx, values, "bytesConcat")?;
-    Ok(ctx.alloc_bytes(&combined))
+    ctx.alloc_bytes(&combined)
 }
 
 pub(super) fn bytes_span_any(
@@ -272,7 +272,7 @@ fn alloc_valid_utf8_result(
 ) -> Result<Value, RuntimeError> {
     let tag = ctx.ctor_tag_with_arity(CtorRuntimeRole::PreludeEitherRight, 1, builtin)?;
     let checkpoint = ctx.interpreter.process.temporary_roots.len();
-    let text = ctx.alloc_str(text);
+    let text = ctx.alloc_str(text)?;
     ctx.interpreter.process.temporary_roots.push(text);
     ctx.interpreter.safe_point();
     let text = ctx.temporary_root(checkpoint, builtin, "text");

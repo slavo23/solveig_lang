@@ -143,7 +143,7 @@ record of what not to do again.
 | Type alias declaration | surface | `SurfaceDefinition::TypeAliasDef` | unresolved top-level alias syntax; becomes a resolved `TypeAlias` during name resolution and never reaches the checker as syntax |
 | Type | checked/core | `Ty` | `TyConId`/`TyVarId`-resolved |
 | Low-level I/O failure | Prelude/runtime boundary | `IOError` / `IOErrorKind` (#170) | one stable cross-platform cause, primitive operation, and diagnostic platform message; `Task a` fixes this error type while domain APIs retain their own richer errors |
-| Thread identity type | checked/runtime boundary | primitive `ThreadId` / `Value::ThreadId(u32)` (I7) | opaque at the language level; the runtime payload is the corresponding dense process-arena index and has no integer operations |
+| Thread identity type | checked/runtime boundary | primitive `ThreadId` / `Value::ThreadId(u64)` (I7/HARDEN-004) | opaque at the language level; the runtime payload is a monotonic runtime-local `ProcessId`, independent of reusable process storage and with no integer operations |
 | Kind | checked | `Kind` | `Star \| Arrow \| Meta` |
 | Kind unifier | checked | `KindUnifier` | the only kind unification engine; wraps ena's in-place union-find and owns kind meta creation, unification, resolution, and defaulting |
 | Kind unifier root value | checked | `KindValue` | private ena root value for kind metas; records whether a union-find root is still unknown or solved to a kind |
@@ -197,11 +197,12 @@ record of what not to do again.
 | Concept | Stage | Type | Distinguishing invariant |
 |---|---|---|---|
 | Value | runtime | `Value` | Copy, at most 16 bytes; immediates + `ObjId` |
-| Heap object | runtime | `HeapObject` | Copy, uniform slot; `Forwarded(ObjId)` is observable only inside minor collection; string/byte/payload data and the mutable `Chan` queue live in side stores |
+| Heap object | runtime | `HeapObject` | Copy, uniform slot; `Forwarded(ObjId)` is observable only inside minor collection; string/byte/payload data and the mutable `Chan` queue live in side stores whose logical bytes are charged exactly once through the owning object |
 | Heap reference | runtime | `ObjId` | opaque u32 slot in heap-owned nursery/old ranges; the collector rewrites young ids on promotion, so it is not stable identity |
 | Big integer payload | runtime | `BigIntRef` / `BigIntStore` | a Copy owner-relative index from `HeapObject::BigInt` into nursery/old `num_bigint::BigInt` side storage; promotion clones once and major collection frees the old entry with its owner |
 | Payload span | runtime | `PayloadRef` / `ByteRef` | owner-relative ranges in the owning object's nursery/old `PayloadStore` / `ByteStore` arena; never independent roots |
-| Runtime defect kind | runtime | `DefectKind` (P4/HARDEN-004 internal) | closed catchable classification transported without a heap reference while pure bytecode unwinds: explicit error, division by zero, fixed-width integer overflow, or managed stack, heap, process-count, or scheduler-storage exhaustion |
+| Managed allocation failure | runtime | `ManagedAllocationError` (HARDEN-005 internal) | zero-payload signal from fallible heap-side-store reservation; converted immediately to catchable `HeapExhausted` and never stored in VM state |
+| Runtime defect kind | runtime | `DefectKind` (P4/HARDEN-004/HARDEN-005 internal) | closed catchable classification transported without a heap reference while pure bytecode unwinds: explicit error, division by zero, fixed-width integer overflow, or managed stack-entry, managed-heap-byte, process-count, or scheduler-storage exhaustion |
 | IO action | runtime | `IoAction` | inert; performed only by the IO machine; typed-error/defect/cleanup variants retain handlers, concurrency variants retain child/channel/timer state, nullary clock variants retain no values, and file/socket variants retain VM operands plus optional byte limits only until conversion to owned host requests |
 | Environment action | runtime | `EnvironmentAction` (L3 internal) | inert environment operands or a nullary query retained inside `IoAction` until scheduler-thread validation/allocation |
 | Filesystem action | runtime | `FilesystemAction` (L3/V3 internal) | inert VM path and atomic-write content operands retained only until the scheduler resolves/copies them at the runtime-local cwd boundary |

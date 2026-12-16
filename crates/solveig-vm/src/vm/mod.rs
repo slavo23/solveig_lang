@@ -5,7 +5,7 @@ use crate::bytecode::{
     BytecodeError, BytecodeProgram, Instr, VerifiedBytecodeProgram, lower_to_bytecode,
 };
 use crate::display::DisplayValue;
-use crate::heap::{ChanId, Heap, HeapObject};
+use crate::heap::{ChanId, Heap, HeapObject, ManagedAllocationError};
 use crate::random::RandomSeeder;
 use crate::values::{BoolCache, Continuation, NullaryCtorCache, Value};
 use solveig_ast::ast::CtorRuntimeInfo;
@@ -51,7 +51,7 @@ use timer::TimerQueue;
 
 const DEFAULT_REDUCTIONS: u32 = 4_096;
 const DEFAULT_STACK_LIMIT: usize = 16_777_216;
-const DEFAULT_HEAP_LIMIT: usize = 4_194_304;
+const DEFAULT_MANAGED_HEAP_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 const DEFAULT_PROCESS_LIMIT: usize = 65_536;
 const DEFAULT_SCHEDULER_MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 
@@ -131,7 +131,7 @@ pub struct Runtime {
     random_seeder: RandomSeeder,
     reduction_budget: u32,
     stack_limit: usize,
-    heap_limit: usize,
+    managed_heap_limit_bytes: usize,
     process_limit: usize,
     scheduler_memory_limit: usize,
 }
@@ -271,7 +271,7 @@ pub(crate) struct Interpreter<'a> {
     random_seeder: &'a mut RandomSeeder,
     reduction_budget: u32,
     stack_limit: usize,
-    heap_limit: usize,
+    managed_heap_limit_bytes: usize,
     process_limit: usize,
     scheduler_memory_limit: usize,
 }
@@ -483,7 +483,10 @@ impl Runtime {
             random_seeder,
             reduction_budget,
             stack_limit: runtime_limit_from_env("SOLVEIG_STACK_LIMIT", DEFAULT_STACK_LIMIT),
-            heap_limit: runtime_limit_from_env("SOLVEIG_HEAP_LIMIT", DEFAULT_HEAP_LIMIT),
+            managed_heap_limit_bytes: runtime_limit_from_env(
+                "SOLVEIG_MANAGED_HEAP_LIMIT_BYTES",
+                DEFAULT_MANAGED_HEAP_LIMIT_BYTES,
+            ),
             process_limit: runtime_limit_from_env("SOLVEIG_PROCESS_LIMIT", DEFAULT_PROCESS_LIMIT),
             scheduler_memory_limit: runtime_limit_from_env(
                 "SOLVEIG_SCHEDULER_MEMORY_LIMIT",
@@ -647,7 +650,7 @@ impl<'a> Interpreter<'a> {
             random_seeder,
             reduction_budget,
             stack_limit,
-            heap_limit,
+            managed_heap_limit_bytes,
             process_limit,
             scheduler_memory_limit,
         } = runtime;
@@ -668,7 +671,7 @@ impl<'a> Interpreter<'a> {
             random_seeder,
             reduction_budget: *reduction_budget,
             stack_limit: *stack_limit,
-            heap_limit: *heap_limit,
+            managed_heap_limit_bytes: *managed_heap_limit_bytes,
             process_limit: *process_limit,
             scheduler_memory_limit: *scheduler_memory_limit,
         }
@@ -877,6 +880,12 @@ impl RuntimeError {
             message: format!("uncaught defect: {rendered}"),
             defect: None,
         }
+    }
+}
+
+impl From<ManagedAllocationError> for RuntimeError {
+    fn from(_error: ManagedAllocationError) -> Self {
+        Self::defect(DefectKind::HeapExhausted)
     }
 }
 

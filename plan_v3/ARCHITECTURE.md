@@ -106,6 +106,14 @@ the single admission boundary for the live-process and accounted
 scheduler-storage limits; exhaustion is delivered through the existing defect
 unwind rather than a second scheduler or allocator.
 
+Its resource domains follow Decision #182. The heap owns one logical byte
+charge for every live object and its variable-size side storage; promotion
+transfers that charge rather than duplicating it. Scheduler storage remains a
+separate deterministic admission budget. Host IO requests retain ownership of
+bounded buffers, handles, and tasks until lifecycle cleanup or transfer into a
+managed value, so host storage is neither hidden inside the managed budget nor
+charged twice.
+
 **`solveig-report`** — renders `Diagnostic` values to a terminal via ariadne.
 The only crate that may depend on ariadne.
 

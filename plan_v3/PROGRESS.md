@@ -9808,3 +9808,56 @@ accounting beyond scheduler-owned process storage to every remaining retained
 runtime resource, define one coherent exhaustion contract, and add adversarial
 recovery tests without duplicating the existing heap, stack, scheduler, timer,
 or IO ownership machinery.
+
+### 2026-12-16 — HARDEN-005 TOTAL RUNTIME RESOURCE ACCOUNTING DONE
+
+Did: Replaced the ambiguous live-object slot ceiling with a deterministic
+logical managed-heap byte budget. `SOLVEIG_MANAGED_HEAP_LIMIT_BYTES` defaults
+to 256 MiB and charges every live `HeapObject` plus exactly one owner-relative
+charge for closure/constructor/partial-application fields, channel queue
+values, UTF-8 strings, immutable bytes, and big-integer storage. The total is
+maintained incrementally and reconciled from live objects after collection;
+nursery promotion transfers ownership without double charging, and channel
+mutation adjusts only its logical payload.
+
+Routed every production string, byte, and big-integer publication through the
+same checked interpreter boundary. One byte value or aggregate payload larger
+than the entire budget now raises catchable `HeapExhausted` before publishing a
+heap object, and byte/big-integer side stores use fallible reservation where
+the host API exposes it. Crossing the total budget retains the existing full-
+collection recovery path before reporting exhaustion. The language-level
+regression proves recovery under a 256 KiB budget rather than relying on a
+host allocation failure.
+
+Kept managed heap, scheduler storage, and host IO as explicit ownership
+domains. Decision #182 records that scheduler tables and execution capacities
+remain under Decision #181's admission budget, while bounded IO buffers,
+handles, sockets, worker tasks, and scoped child processes remain owned by
+their request/lifecycle protocols until a result is copied into managed
+storage. ARCHITECTURE, TYPE_REGISTRY, VM/error/capacity docs, Prelude defect
+documentation, and the ray-tracer capacity guide now describe the exact
+implemented units and boundaries. No dependency, duplicate scheduler/timer,
+or global mutable accounting state was added.
+
+Evidence: the fingerprint-bound `vm-runtime` profile in
+`plan_v3/evidence/HARDEN-005.toml` passes normal VM tests, the release bytecode
+verifier, VM GC stress, the authoritative complete repository gate, Rust
+formatting, repository-wide all-target/all-feature Clippy with warnings denied,
+and `git diff --check`. Focused regressions additionally prove mixed variable-
+size values are counted once, nursery promotion preserves the logical total,
+oversized values and aggregate payloads are rejected before publication, and
+the public defect is catchable. Changed Solveig source is formatter-canonical
+and no `.snap.new` exists. Benchmarks were not run because no performance claim
+is made. No commit was made.
+
+Architecture/registry/library audit: `solveig-vm` remains the sole owner of
+heap, collector, scheduler, and host-runtime accounting. `ManagedAllocationError`
+is an internal transient conversion into the existing `RuntimeError`/`Defect`
+unwind, not stored VM state. TYPE_REGISTRY also corrects the previously stale
+`ThreadId(u32)` description to the implemented stable `u64` identity from
+HARDEN-004. No dependency changed, so LIBRARIES remains unchanged.
+
+Next: HARDEN-006 — Responsive cancellable LSP checks. Move compilation off the
+protocol loop, make obsolete revisions cancellable between compiler phases,
+publish diagnostics only for the latest revision, and preserve bounded retained
+state under burst edits and the 1,000-edit endurance gate.

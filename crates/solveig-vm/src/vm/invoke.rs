@@ -27,7 +27,7 @@ impl Interpreter<'_> {
                     Ok(None)
                 } else if arg_count < arity {
                     self.safe_point();
-                    let applied_args = self.pop_payload(arg_count);
+                    let applied_args = self.pop_payload(arg_count)?;
                     Ok(Some(self.alloc_heap(HeapObject::PartialApp {
                         chunk: chunk_id,
                         captures: PayloadStore::empty(),
@@ -85,7 +85,8 @@ impl Interpreter<'_> {
                     );
                     Ok(None)
                 } else if arg_count < arity {
-                    let applied_args = self.pop_payload(arg_count);
+                    self.ensure_single_managed_payload(captures.len().saturating_add(arg_count))?;
+                    let applied_args = self.pop_payload(arg_count)?;
                     let captures = self.heap.clone_payload(id, captures);
                     Ok(Some(self.alloc_heap(HeapObject::PartialApp {
                         chunk,
@@ -126,6 +127,7 @@ impl Interpreter<'_> {
                     );
                     Ok(None)
                 } else if total < arity {
+                    self.ensure_single_managed_payload(captures.len().saturating_add(total))?;
                     let captures = self.heap.clone_payload(id, captures);
                     let applied_args = self.heap.alloc_concat_payload_and_stack_tail(
                         Some(id),
@@ -202,11 +204,12 @@ impl Interpreter<'_> {
                         })
                     }
                     _ => {
-                        let fields = self.pop_payload(n_new);
+                        let fields = self.pop_payload(n_new)?;
                         self.alloc_heap(HeapObject::DataN { tag, fields })
                     }
                 });
             }
+            self.ensure_single_managed_payload(total)?;
             let fields = self.heap.alloc_concat_payload_and_stack_tail(
                 owner,
                 existing,
@@ -215,6 +218,7 @@ impl Interpreter<'_> {
             );
             Ok(self.alloc_heap(HeapObject::DataN { tag, fields }))
         } else if total < arity as usize {
+            self.ensure_single_managed_payload(total)?;
             let applied_args = self.heap.alloc_concat_payload_and_stack_tail(
                 owner,
                 existing,

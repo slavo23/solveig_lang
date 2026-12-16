@@ -16,7 +16,7 @@ pub(super) fn int_to_string(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let value = expect_int(args, 0, "intToString")?;
-    Ok(ctx.alloc_str(&value.to_string()))
+    ctx.alloc_str(&value.to_string())
 }
 
 pub(super) fn float_to_string(
@@ -24,7 +24,7 @@ pub(super) fn float_to_string(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let value = expect_float(args, 0, "floatToString")?;
-    Ok(ctx.alloc_str(&value.to_string()))
+    ctx.alloc_str(&value.to_string())
 }
 
 pub(super) fn char_to_string(
@@ -32,7 +32,7 @@ pub(super) fn char_to_string(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let value = expect_char(args, 0, "charToString")?;
-    Ok(ctx.alloc_str(&value.to_string()))
+    ctx.alloc_str(&value.to_string())
 }
 
 pub(super) fn char_to_code_point(
@@ -54,7 +54,7 @@ pub(super) fn code_point_to_string(
             let tag =
                 ctx.ctor_tag_with_arity(CtorRuntimeRole::PreludeMaybeJust, 1, "codePointToString")?;
             let checkpoint = ctx.interpreter.process.temporary_roots.len();
-            let text = ctx.alloc_str(&character.to_string());
+            let text = ctx.alloc_str(&character.to_string())?;
             ctx.interpreter.process.temporary_roots.push(text);
             ctx.interpreter.safe_point();
             let text = ctx.temporary_root(checkpoint, "codePointToString", "text");
@@ -97,7 +97,7 @@ pub(super) fn string_append(
 ) -> Result<Value, RuntimeError> {
     let lhs = expect_string_owned(ctx, args, 0, "stringAppend")?;
     let rhs = expect_string_owned(ctx, args, 1, "stringAppend")?;
-    Ok(ctx.alloc_str(&(lhs + &rhs)))
+    ctx.alloc_str(&(lhs + &rhs))
 }
 
 pub(super) fn string_slice(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
@@ -124,7 +124,7 @@ pub(super) fn string_slice(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Va
             .take(len)
             .collect::<String>()
     };
-    Ok(ctx.alloc_str(&sliced))
+    ctx.alloc_str(&sliced)
 }
 
 pub(super) fn string_char_at(
@@ -263,7 +263,7 @@ pub(super) fn string_trim_ascii(
             .trim_matches(|character| matches!(character, ' ' | '\t' | '\r' | '\n'))
             .to_owned()
     };
-    Ok(ctx.alloc_str(&trimmed))
+    ctx.alloc_str(&trimmed)
 }
 
 pub(super) fn strings_concat(
@@ -272,7 +272,7 @@ pub(super) fn strings_concat(
 ) -> Result<Value, RuntimeError> {
     let values = expect_value(args, 0, "stringsConcat")?;
     let combined = concat_string_list(ctx, values, "stringsConcat")?;
-    Ok(ctx.alloc_str(&combined))
+    ctx.alloc_str(&combined)
 }
 
 pub(super) fn char_eq(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
@@ -308,7 +308,7 @@ pub(super) fn chars_to_string(
 ) -> Result<Value, RuntimeError> {
     let value = expect_value(args, 0, "charsToString")?;
     let string = expect_char_list(ctx, value, "charsToString")?;
-    Ok(ctx.alloc_str(&string))
+    ctx.alloc_str(&string)
 }
 
 fn alloc_maybe_string(
@@ -321,7 +321,7 @@ fn alloc_maybe_string(
     };
     let tag = ctx.ctor_tag_with_arity(CtorRuntimeRole::PreludeMaybeJust, 1, builtin)?;
     let checkpoint = ctx.interpreter.process.temporary_roots.len();
-    let text = ctx.alloc_str(&value);
+    let text = ctx.alloc_str(&value)?;
     ctx.interpreter.process.temporary_roots.push(text);
     ctx.interpreter.safe_point();
     let text = ctx.temporary_root(checkpoint, builtin, "text");

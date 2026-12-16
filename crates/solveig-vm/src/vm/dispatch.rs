@@ -195,7 +195,7 @@ impl Interpreter<'_> {
                             )
                         });
                     self.safe_point();
-                    let value = self.heap.alloc_big_int(value);
+                    let value = self.alloc_managed_big_int(value)?;
                     self.push(value);
                 }
                 Instr::PushFloat(n) => self.push(Value::Float(n)),
@@ -210,7 +210,7 @@ impl Interpreter<'_> {
                                 "bytecode references missing string constant {index}"
                             )
                         });
-                    let value = self.heap.alloc_str(value);
+                    let value = self.alloc_managed_str(value)?;
                     self.push(value);
                 }
                 Instr::LoadLocal(slot) => self.push(self.load(slot)),
@@ -270,7 +270,7 @@ impl Interpreter<'_> {
                     capture_count,
                 } => {
                     self.safe_point();
-                    let captures = self.pop_payload(capture_count as usize);
+                    let captures = self.pop_payload(capture_count as usize)?;
                     let val = self.alloc_heap(HeapObject::Closure {
                         chunk: chunk as usize,
                         captures,
@@ -335,7 +335,7 @@ impl Interpreter<'_> {
                         self.push(val);
                     } else {
                         self.safe_point();
-                        let fields = self.pop_payload(field_count as usize);
+                        let fields = self.pop_payload(field_count as usize)?;
                         let val = self.alloc_heap(HeapObject::DataN { tag, fields });
                         self.push(val);
                     }
@@ -357,7 +357,7 @@ impl Interpreter<'_> {
                     let n = arg_count as usize;
 
                     if let Some(val) =
-                        self.invoke_known_function(program, InvokeMode::Call, chunk_id, n)
+                        self.invoke_known_function(program, InvokeMode::Call, chunk_id, n)?
                     {
                         self.push(val);
                     }
@@ -374,7 +374,7 @@ impl Interpreter<'_> {
                     let n = arg_count as usize;
 
                     if let Some(val) =
-                        self.invoke_known_function(program, InvokeMode::Call, chunk_id, n)
+                        self.invoke_known_function(program, InvokeMode::Call, chunk_id, n)?
                     {
                         self.push(val);
                     }
@@ -394,7 +394,7 @@ impl Interpreter<'_> {
                     let n = arg_count as usize;
 
                     if let Some(val) =
-                        self.invoke_known_function(program, InvokeMode::Call, chunk_id, n)
+                        self.invoke_known_function(program, InvokeMode::Call, chunk_id, n)?
                     {
                         self.push(val);
                     }
@@ -417,7 +417,7 @@ impl Interpreter<'_> {
                     let n = arg_count as usize;
 
                     if let Some(val) =
-                        self.invoke_known_function(program, InvokeMode::TailCall, chunk_id, n)
+                        self.invoke_known_function(program, InvokeMode::TailCall, chunk_id, n)?
                         && let Some(done) = self.resume_after_return(val)
                     {
                         return Ok(done);
@@ -498,9 +498,9 @@ impl Interpreter<'_> {
         if self.stack.len().saturating_add(self.continuations.len()) >= self.stack_limit {
             return Some(RuntimeError::defect(DefectKind::StackExhausted));
         }
-        if self.heap.live_slot_count() >= self.heap_limit {
+        if self.heap.managed_size_bytes() > self.managed_heap_limit_bytes {
             self.collect_for_defect_recovery();
-            if self.heap.live_slot_count() >= self.heap_limit {
+            if self.heap.managed_size_bytes() > self.managed_heap_limit_bytes {
                 return Some(RuntimeError::defect(DefectKind::HeapExhausted));
             }
         }

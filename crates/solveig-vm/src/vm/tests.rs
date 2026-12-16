@@ -25,6 +25,33 @@ const PRELUDE_TUPLE2_TAG: u16 = 6;
 const USER_PRODUCT_TAG: u16 = 7;
 
 #[test]
+fn one_oversized_managed_payload_is_rejected_before_publication() {
+    let program = program(vec![global("main", int(0))], Vec::new(), &[]);
+    let mut runtime =
+        Runtime::new_with_collection_limits_for_test(lower_to_bytecode(&program), 8, 64);
+    runtime.managed_heap_limit_bytes = 128;
+    let process_id = runtime.allocate_process();
+    runtime.run_queue.clear();
+    let mut process = runtime.take_process(process_id);
+    let before = runtime.heap.managed_size_bytes();
+
+    let mut interpreter = Interpreter::new(&mut runtime, &mut process);
+    let error = interpreter
+        .alloc_managed_bytes(&[0; 128])
+        .expect_err("one byte value larger than the managed byte budget must fail");
+    let payload_error = interpreter
+        .ensure_single_managed_payload(8)
+        .expect_err("one aggregate payload larger than the managed byte budget must fail");
+
+    assert_eq!(error.defect_kind(), Some(&DefectKind::HeapExhausted));
+    assert_eq!(
+        payload_error.defect_kind(),
+        Some(&DefectKind::HeapExhausted)
+    );
+    assert_eq!(runtime.heap.managed_size_bytes(), before);
+}
+
+#[test]
 fn bytecode_offsets_retain_nested_source_locations() {
     let outer = FileSpan::new(FileId(7), Span::new(10, 19));
     let left = FileSpan::new(FileId(7), Span::new(10, 12));
@@ -818,7 +845,10 @@ fn completed_main_does_not_wait_for_input_and_output_still_progresses() {
             entered_rx
                 .recv_timeout(std::time::Duration::from_secs(1))
                 .expect("input worker should enter the gated host read");
-            let text = runtime.heap.alloc_str("output-after-blocked-input");
+            let text = runtime
+                .heap
+                .alloc_str("output-after-blocked-input")
+                .expect("test string allocation should fit host memory");
             let action = runtime.heap.alloc(HeapObject::IoAction(IoAction::Print {
                 text,
                 newline: true,
@@ -1843,7 +1873,10 @@ fn bytes_to_string_preserves_invalid_utf8_as_an_either_error() {
     let result = {
         let mut interpreter = Interpreter::new(&mut runtime, &mut process);
         interpreter.safe_point();
-        let invalid = interpreter.heap.alloc_bytes(&[0xff, 0xfe]);
+        let invalid = interpreter
+            .heap
+            .alloc_bytes(&[0xff, 0xfe])
+            .expect("test byte allocation should fit host memory");
         interpreter.process.temporary_roots.push(invalid);
         interpreter.safe_point();
         let invalid = interpreter.process.temporary_roots[0];
@@ -1897,7 +1930,10 @@ fn bytes_to_string_roots_valid_text_across_its_either_allocation() {
     let result = {
         let mut interpreter = Interpreter::new(&mut runtime, &mut process);
         interpreter.safe_point();
-        let bytes = interpreter.heap.alloc_bytes(b"safe point");
+        let bytes = interpreter
+            .heap
+            .alloc_bytes(b"safe point")
+            .expect("test byte allocation should fit host memory");
         interpreter.process.temporary_roots.push(bytes);
         interpreter.safe_point();
         let bytes = interpreter.process.temporary_roots[0];
@@ -1966,6 +2002,25 @@ fn gc_traces_roots_in_every_inactive_process() {
     assert!(!runtime.heap.is_nursery_id(promoted_id));
     assert!(!runtime.heap.is_live(unrooted_id));
     assert!(runtime.heap.nursery.is_empty());
+}
+
+#[test]
+fn nursery_promotion_transfers_managed_bytes_without_double_counting() {
+    let program = program(vec![global("main", int(0))], Vec::new(), &[]);
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
+    let rooted = runtime.alloc_str_for_test("promoted exactly once");
+    let process = runtime.allocate_process();
+    runtime.processes.require_mut(process).status = ProcStatus::Finished(rooted);
+    let before = runtime.heap.managed_size_bytes();
+
+    runtime.collect_all_process_roots_for_test();
+
+    assert_eq!(runtime.heap.managed_size_bytes(), before);
+    let ProcStatus::Finished(Value::Obj(promoted)) = runtime.processes.require(process).status
+    else {
+        solveig_base::ice!("finished process root was not rewritten during promotion");
+    };
+    assert!(!runtime.heap.is_nursery_id(promoted));
 }
 
 #[test]

@@ -139,7 +139,7 @@ data Defect =
     IntegerOverflow
     | -- | A process exceeded the managed VM stack limit.
     StackExhausted
-    | -- | The runtime exceeded the managed heap-object limit.
+    | -- | The runtime exceeded the managed-heap byte limit.
     HeapExhausted
     | -- | Spawning would exceed the runtime's live-process limit.
     ProcessExhausted

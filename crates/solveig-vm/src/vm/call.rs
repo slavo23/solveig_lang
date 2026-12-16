@@ -41,9 +41,11 @@ impl Interpreter<'_> {
     }
 
     #[inline]
-    pub(super) fn pop_payload(&mut self, n: usize) -> PayloadRef {
-        self.heap
-            .alloc_payload_from_stack_tail(&mut self.process.stack, n)
+    pub(super) fn pop_payload(&mut self, n: usize) -> Result<PayloadRef, RuntimeError> {
+        self.ensure_single_managed_payload(n)?;
+        Ok(self
+            .heap
+            .alloc_payload_from_stack_tail(&mut self.process.stack, n))
     }
 
     #[inline]
@@ -262,7 +264,7 @@ impl Interpreter<'_> {
         mode: InvokeMode,
         chunk_id: usize,
         arg_count: usize,
-    ) -> Option<Value> {
+    ) -> Result<Option<Value>, RuntimeError> {
         let (capture_count, arity) = chunk_function_shape(program, chunk_id);
 
         if capture_count != 0 {
@@ -273,7 +275,7 @@ impl Interpreter<'_> {
 
         if arg_count == arity {
             self.enter_known_function(program, mode, chunk_id, arg_count);
-            None
+            Ok(None)
         } else if arg_count < arity {
             if arg_count == 0 {
                 let chunk = u32::try_from(chunk_id).unwrap_or_else(|_| {
@@ -282,16 +284,16 @@ impl Interpreter<'_> {
                 let arity = u16::try_from(arity)
                     .unwrap_or_else(|_| solveig_base::ice!("arity {arity} does not fit in u16"));
 
-                Some(Value::FunctionRef { chunk, arity })
+                Ok(Some(Value::FunctionRef { chunk, arity }))
             } else {
                 self.safe_point();
-                let applied_args = self.pop_payload(arg_count);
+                let applied_args = self.pop_payload(arg_count)?;
 
-                Some(self.alloc_heap(HeapObject::PartialApp {
+                Ok(Some(self.alloc_heap(HeapObject::PartialApp {
                     chunk: chunk_id,
                     captures: PayloadStore::empty(),
                     applied_args,
-                }))
+                })))
             }
         } else {
             solveig_base::ice!(

@@ -588,10 +588,10 @@ impl Interpreter<'_> {
         let kind = VmCtx::new(self).nullary_ctor(kind_role, operation)?;
         self.temporary_roots.push(kind);
         self.safe_point();
-        let operation_value = self.heap.alloc_str(operation);
+        let operation_value = self.alloc_managed_str(operation)?;
         self.temporary_roots.push(operation_value);
         self.safe_point();
-        let message_value = self.heap.alloc_str(message);
+        let message_value = self.alloc_managed_str(message)?;
         self.temporary_roots.push(message_value);
         self.safe_point();
         let &[kind, operation_value, message_value] = self
@@ -620,7 +620,7 @@ impl Interpreter<'_> {
     ) -> Result<Value, RuntimeError> {
         self.safe_point();
         let root = self.temporary_roots.len();
-        let message = self.heap.alloc_str(message);
+        let message = self.alloc_managed_str(message)?;
         self.temporary_roots.push(message);
         self.safe_point();
         let message = *self

@@ -192,7 +192,7 @@ pub(crate) fn big_int_from_int(
     ctx: &mut VmCtx<'_, '_>,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    Ok(ctx.alloc_big_int(BigInt::from(expect_int(args, 0, "bigIntFromInt")?)))
+    ctx.alloc_big_int(BigInt::from(expect_int(args, 0, "bigIntFromInt")?))
 }
 
 pub(crate) fn big_int_to_int(
@@ -231,7 +231,7 @@ pub(crate) fn big_int_to_string(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let value = expect_big_int(ctx, args, 0, "bigIntToString")?;
-    Ok(ctx.alloc_str(&value.to_string()))
+    ctx.alloc_str(&value.to_string())
 }
 
 macro_rules! big_int_binary {
@@ -241,7 +241,7 @@ macro_rules! big_int_binary {
             args: &[Value],
         ) -> Result<Value, RuntimeError> {
             let (lhs, rhs) = expect_big_int2(ctx, args, $label)?;
-            Ok(ctx.alloc_big_int(lhs $op rhs))
+            ctx.alloc_big_int(lhs $op rhs)
         }
     };
 }
@@ -251,18 +251,18 @@ big_int_binary!(big_int_sub, "bigIntSub", -);
 big_int_binary!(big_int_mul, "bigIntMul", *);
 
 pub(crate) fn big_int_neg(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
-    Ok(ctx.alloc_big_int(-expect_big_int(ctx, args, 0, "bigIntNeg")?))
+    ctx.alloc_big_int(-expect_big_int(ctx, args, 0, "bigIntNeg")?)
 }
 
 pub(crate) fn big_int_abs(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
-    Ok(ctx.alloc_big_int(expect_big_int(ctx, args, 0, "bigIntAbs")?.abs()))
+    ctx.alloc_big_int(expect_big_int(ctx, args, 0, "bigIntAbs")?.abs())
 }
 
 pub(crate) fn big_int_signum(
     ctx: &mut VmCtx<'_, '_>,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    Ok(ctx.alloc_big_int(expect_big_int(ctx, args, 0, "bigIntSignum")?.signum()))
+    ctx.alloc_big_int(expect_big_int(ctx, args, 0, "bigIntSignum")?.signum())
 }
 
 fn checked_big_int_divisor(rhs: &BigInt) -> Result<(), RuntimeError> {
@@ -276,32 +276,32 @@ fn checked_big_int_divisor(rhs: &BigInt) -> Result<(), RuntimeError> {
 pub(crate) fn big_int_div(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
     let (lhs, rhs) = expect_big_int2(ctx, args, "bigIntDiv")?;
     checked_big_int_divisor(&rhs)?;
-    Ok(ctx.alloc_big_int(lhs.div_floor(&rhs)))
+    ctx.alloc_big_int(lhs.div_floor(&rhs))
 }
 
 pub(crate) fn big_int_mod(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
     let (lhs, rhs) = expect_big_int2(ctx, args, "bigIntMod")?;
     checked_big_int_divisor(&rhs)?;
-    Ok(ctx.alloc_big_int(lhs.mod_floor(&rhs)))
+    ctx.alloc_big_int(lhs.mod_floor(&rhs))
 }
 
 pub(crate) fn big_int_quot(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
     let (lhs, rhs) = expect_big_int2(ctx, args, "bigIntQuot")?;
     checked_big_int_divisor(&rhs)?;
-    Ok(ctx.alloc_big_int(lhs / rhs))
+    ctx.alloc_big_int(lhs / rhs)
 }
 
 pub(crate) fn big_int_rem(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
     let (lhs, rhs) = expect_big_int2(ctx, args, "bigIntRem")?;
     checked_big_int_divisor(&rhs)?;
-    Ok(ctx.alloc_big_int(lhs % rhs))
+    ctx.alloc_big_int(lhs % rhs)
 }
 
 pub(crate) fn big_int_pow(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
     let base = expect_big_int(ctx, args, 0, "bigIntPow")?;
     let exponent = expect_int(args, 1, "bigIntPow")?;
     let exponent = u32::try_from(exponent).map_err(|_negative_exponent| negative_exponent())?;
-    Ok(ctx.alloc_big_int(base.pow(exponent)))
+    ctx.alloc_big_int(base.pow(exponent))
 }
 
 pub(crate) fn big_int_eq(ctx: &mut VmCtx<'_, '_>, args: &[Value]) -> Result<Value, RuntimeError> {
@@ -327,7 +327,7 @@ fn alloc_maybe_big_int(
     };
     let tag = ctx.ctor_tag_with_arity(CtorRuntimeRole::PreludeMaybeJust, 1, builtin)?;
     let checkpoint = ctx.interpreter.process.temporary_roots.len();
-    let value = ctx.alloc_big_int(value);
+    let value = ctx.alloc_big_int(value)?;
     ctx.interpreter.process.temporary_roots.push(value);
     ctx.interpreter.safe_point();
     let value = ctx.temporary_root(checkpoint, builtin, "BigInt");
@@ -349,7 +349,7 @@ fn alloc_maybe_string(
     };
     let tag = ctx.ctor_tag_with_arity(CtorRuntimeRole::PreludeMaybeJust, 1, builtin)?;
     let checkpoint = ctx.interpreter.process.temporary_roots.len();
-    let value = ctx.alloc_str(&value);
+    let value = ctx.alloc_str(&value)?;
     ctx.interpreter.process.temporary_roots.push(value);
     ctx.interpreter.safe_point();
     let value = ctx.temporary_root(checkpoint, builtin, "String");

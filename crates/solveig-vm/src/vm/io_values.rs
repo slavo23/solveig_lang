@@ -15,11 +15,11 @@ impl Interpreter<'_> {
             IoResult::Unit => Value::Unit,
             IoResult::Text(text) => {
                 self.safe_point();
-                self.heap.alloc_str(&text)
+                self.alloc_managed_str(&text)?
             }
             IoResult::Bytes(bytes) => {
                 self.safe_point();
-                self.heap.alloc_bytes(&bytes)
+                self.alloc_managed_bytes(&bytes)?
             }
             IoResult::Socket(socket) => Value::SocketId(socket.0),
             IoResult::Listener { socket, port } => {
@@ -60,7 +60,7 @@ impl Interpreter<'_> {
             }
             IoResult::Http(response) => {
                 self.safe_point();
-                let body = self.heap.alloc_bytes(&response.body);
+                let body = self.alloc_managed_bytes(&response.body)?;
                 self.alloc_http_response(response.status, &response.headers, body)?
             }
             IoResult::HttpOpened(response) => self.alloc_http_response(
@@ -94,10 +94,10 @@ impl Interpreter<'_> {
     ) -> Result<Value, RuntimeError> {
         let checkpoint = self.temporary_roots.len();
         self.safe_point();
-        let stdout = self.heap.alloc_bytes(stdout);
+        let stdout = self.alloc_managed_bytes(stdout)?;
         self.temporary_roots.push(stdout);
         self.safe_point();
-        let stderr = self.heap.alloc_bytes(stderr);
+        let stderr = self.alloc_managed_bytes(stderr)?;
         self.temporary_roots.push(stderr);
         self.safe_point();
         let stdout = *self
@@ -127,10 +127,10 @@ impl Interpreter<'_> {
     ) -> Result<Value, RuntimeError> {
         let checkpoint = self.temporary_roots.len();
         self.safe_point();
-        let bytes = self.heap.alloc_bytes(bytes);
+        let bytes = self.alloc_managed_bytes(bytes)?;
         self.temporary_roots.push(bytes);
         self.safe_point();
-        let host = self.heap.alloc_str(host);
+        let host = self.alloc_managed_str(host)?;
         self.temporary_roots.push(host);
         self.safe_point();
         let bytes = *self
@@ -162,10 +162,10 @@ impl Interpreter<'_> {
         self.temporary_roots.push(body);
         for (name, value) in headers {
             self.safe_point();
-            let name = self.heap.alloc_str(name);
+            let name = self.alloc_managed_str(name)?;
             self.temporary_roots.push(name);
             self.safe_point();
-            let value = self.heap.alloc_str(value);
+            let value = self.alloc_managed_str(value)?;
             self.temporary_roots.push(value);
             self.safe_point();
             let pair_start = self.temporary_roots.len() - 2;
@@ -248,7 +248,7 @@ impl Interpreter<'_> {
         let checkpoint = self.temporary_roots.len();
         for string in strings {
             self.safe_point();
-            let value = self.heap.alloc_str(string);
+            let value = self.alloc_managed_str(string)?;
             self.temporary_roots.push(value);
         }
         let value = VmCtx::new(self).alloc_list_from_root_range(checkpoint, strings.len(), builtin);
@@ -263,10 +263,10 @@ impl Interpreter<'_> {
         let checkpoint = self.temporary_roots.len();
         for (name, value) in entries {
             self.safe_point();
-            let name = self.heap.alloc_str(name);
+            let name = self.alloc_managed_str(name)?;
             self.temporary_roots.push(name);
             self.safe_point();
-            let value = self.heap.alloc_str(value);
+            let value = self.alloc_managed_str(value)?;
             self.temporary_roots.push(value);
             self.safe_point();
             let fields_start = self.temporary_roots.len() - 2;

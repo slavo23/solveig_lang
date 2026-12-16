@@ -103,7 +103,7 @@ fn ray_tracer_streams_a_deterministic_512_square_scene_with_the_default_heap() {
         .arg("--verify-core")
         .arg("--project-root")
         .arg(&project_root)
-        .env_remove("SOLVEIG_HEAP_LIMIT")
+        .env_remove("SOLVEIG_MANAGED_HEAP_LIMIT_BYTES")
         .env_remove("SOLVEIG_GC_STRESS")
         .env_remove("SOLVEIG_GC_THRESHOLD")
         .output()
@@ -797,7 +797,7 @@ main = catchDefect heapAction report
     let output = Command::new(env!("CARGO_BIN_EXE_solveig"))
         .arg("--project-root")
         .arg(&project_root)
-        .env("SOLVEIG_HEAP_LIMIT", "4096")
+        .env("SOLVEIG_MANAGED_HEAP_LIMIT_BYTES", "262144")
         .output()
         .expect("Solveig heap-exhaustion process should run");
 

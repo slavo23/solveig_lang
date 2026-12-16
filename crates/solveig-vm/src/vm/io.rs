@@ -156,7 +156,7 @@ impl Interpreter<'_> {
                             solveig_base::ice!("IO argument index disappeared during allocation");
                         };
                         self.safe_point();
-                        let value = self.heap.alloc_str(&arg);
+                        let value = self.alloc_managed_str(&arg)?;
                         self.temporary_roots.push(value);
                     }
 

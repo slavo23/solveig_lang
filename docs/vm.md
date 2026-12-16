@@ -742,11 +742,17 @@ and only then completes cleanup. Cancellation uses the same request tombstone
 path, signals the manager, and cannot transfer a late completion to another
 request owner.
 
-The VM enforces managed process-stack and heap-object ceilings. The defaults
-are intentionally above the million-bind regression; tests and embedders may
-lower them with `SOLVEIG_STACK_LIMIT` and `SOLVEIG_HEAP_LIMIT`. Reaching the
-heap ceiling first runs a full collection and raises `HeapExhausted` only if
-the retained object count still meets the limit. Defect constructors are
+The VM enforces separate managed process-stack and managed-heap ceilings.
+`SOLVEIG_STACK_LIMIT` counts one process's value-stack and continuation
+entries. `SOLVEIG_MANAGED_HEAP_LIMIT_BYTES` defaults to 256 MiB and counts the
+logical live bytes owned by heap objects: each object header and inline fields,
+closure and constructor payload values, channel queue values, UTF-8 string and
+immutable byte contents, and big-integer storage. Spare `Vec` capacity and a
+temporary nursery-to-old promotion copy are not counted, because neither is a
+second logical owner. Reaching the byte ceiling first runs a full collection
+and raises `HeapExhausted` only if the retained live set remains over budget.
+One text, byte, big-integer, or aggregate payload larger than the entire budget
+is rejected before its heap object is published. Defect constructors are
 available from the startup constructor cache, and the handler or cleanup is
 rooted across the recovery collection.
 
@@ -760,6 +766,17 @@ fits both limits or creates no child and raises `ProcessExhausted` or
 `SchedulerExhausted` inside the caller's installed defect scope. A positive
 decimal environment value overrides each default; an absent, zero, or invalid
 value uses the default.
+
+Managed heap, scheduler storage, and host IO are intentionally distinct
+ownership domains. File, HTTP, socket, and scoped-process workers own their
+request buffers until completion; bounded reads and streaming APIs constrain
+that storage with their operation-specific limits. When a completed text or
+byte result is copied into a Solveig value, the managed heap becomes its owner
+and charges that copy once. Open files, sockets, child processes, worker
+threads, and `num_bigint`'s temporary arithmetic values are host resources,
+not managed-heap bytes. Their lifecycle is bounded by the existing handle,
+request-cancellation, streaming, and structured-cleanup machinery; Rust does
+not expose fallible allocation for every third-party arithmetic intermediate.
 
 `ThreadId` contains a monotonic runtime-local `ProcessId`, not a physical slot
 number. Process stacks, continuations, binding storage, and temporary roots

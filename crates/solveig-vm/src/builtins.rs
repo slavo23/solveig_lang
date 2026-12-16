@@ -124,16 +124,16 @@ impl<'context, 'runtime> VmCtx<'context, 'runtime> {
         }
     }
 
-    fn alloc_str(&mut self, value: &str) -> Value {
-        self.interpreter.heap.alloc_str(value)
+    fn alloc_str(&mut self, value: &str) -> Result<Value, RuntimeError> {
+        self.interpreter.alloc_managed_str(value)
     }
 
-    fn alloc_bytes(&mut self, value: &[u8]) -> Value {
-        self.interpreter.heap.alloc_bytes(value)
+    fn alloc_bytes(&mut self, value: &[u8]) -> Result<Value, RuntimeError> {
+        self.interpreter.alloc_managed_bytes(value)
     }
 
-    fn alloc_big_int(&mut self, value: num_bigint::BigInt) -> Value {
-        self.interpreter.heap.alloc_big_int(value)
+    fn alloc_big_int(&mut self, value: num_bigint::BigInt) -> Result<Value, RuntimeError> {
+        self.interpreter.alloc_managed_big_int(value)
     }
 
     fn temporary_root(&self, index: usize, builtin: &str, label: &str) -> Value {
@@ -232,6 +232,7 @@ impl<'context, 'runtime> VmCtx<'context, 'runtime> {
         builtin: &str,
     ) -> Result<Value, RuntimeError> {
         let tag = self.ctor_tag_with_arity(role, 3, builtin)?;
+        self.interpreter.ensure_single_managed_payload(3)?;
         let mut fields = vec![field0, field1, field2];
         let fields = self
             .interpreter

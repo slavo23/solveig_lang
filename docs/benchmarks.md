@@ -235,12 +235,12 @@ cargo build --release
 
 The million-element shuffle in `examples/scratchpad` is a capacity case, not a
 routine statistical benchmark. Its immutable decorate-sort-undecorate
-algorithm has more than 4,194,304 simultaneously live heap objects, so the
-default managed heap limit rejects it. Raising the explicit capacity for this
-case allows it to complete without changing the default runtime policy:
+algorithm retains enough list and tuple storage to exceed the default 256 MiB
+managed-heap byte budget. Raising the explicit capacity for this case allows
+it to complete without changing the default runtime policy:
 
 ```bash
-SOLVEIG_HEAP_LIMIT=8388608 \
+SOLVEIG_MANAGED_HEAP_LIMIT_BYTES=536870912 \
   target/release/solveig --project-root examples/scratchpad
 ```
 

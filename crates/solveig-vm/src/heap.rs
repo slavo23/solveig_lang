@@ -10,6 +10,9 @@ const DEFAULT_NURSERY_SLOTS: usize = 32_768;
 const DEFAULT_MAJOR_LIVE_FLOOR: usize = 65_536;
 const DEFAULT_GC_STRESS_SLOTS: usize = 256;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ManagedAllocationError;
+
 #[derive(Debug, Clone, Copy)]
 pub enum HeapObject {
     Closure {
@@ -348,6 +351,7 @@ pub struct Heap {
     pub(crate) minor_collections: usize,
     pub(crate) major_collections: usize,
     pub(crate) remembered_channels: FxHashSet<ChanId>,
+    managed_bytes: usize,
 }
 
 impl Default for Heap {
@@ -372,6 +376,7 @@ impl Default for Heap {
             minor_collections: 0,
             major_collections: 0,
             remembered_channels: FxHashSet::default(),
+            managed_bytes: 0,
         }
     }
 }
@@ -387,8 +392,69 @@ impl Heap {
         self.promoted_since_major >= self.next_major_at
     }
 
-    pub(crate) fn live_slot_count(&self) -> usize {
-        self.nursery.len() + self.old.len() - self.free_list.len()
+    /// Logical bytes owned by live managed objects.
+    ///
+    /// This excludes backing-vector spare capacity and the transient duplicate
+    /// made while a nursery survivor is promoted. Side storage is charged
+    /// through its one owning object, so it is counted exactly once even
+    /// though the stores are physically separate.
+    pub(crate) fn managed_size_bytes(&self) -> usize {
+        self.managed_bytes
+    }
+
+    fn scan_managed_size_bytes(&self) -> usize {
+        let nursery = self.nursery.iter().fold(0usize, |total, object| {
+            total.saturating_add(self.object_managed_size_bytes(object, true))
+        });
+        self.old.iter().flatten().fold(nursery, |total, object| {
+            total.saturating_add(self.object_managed_size_bytes(object, false))
+        })
+    }
+
+    pub(crate) fn byte_value_allocation_size(len: usize) -> usize {
+        std::mem::size_of::<HeapObject>().saturating_add(len)
+    }
+
+    pub(crate) fn payload_value_allocation_size(len: usize) -> usize {
+        std::mem::size_of::<HeapObject>().saturating_add(payload_bytes(len))
+    }
+
+    pub(crate) fn big_int_allocation_size(value: &BigInt) -> usize {
+        std::mem::size_of::<HeapObject>()
+            .saturating_add(std::mem::size_of::<BigInt>())
+            .saturating_add(big_int_magnitude_bytes(value))
+    }
+
+    fn object_managed_size_bytes(&self, object: &HeapObject, nursery: bool) -> usize {
+        let side_bytes = match object {
+            HeapObject::Closure { captures, .. }
+            | HeapObject::PartialCtor {
+                applied_args: captures,
+                ..
+            }
+            | HeapObject::DataN {
+                fields: captures, ..
+            } => payload_bytes(captures.len()),
+            HeapObject::PartialApp {
+                captures,
+                applied_args,
+                ..
+            } => payload_bytes(captures.len().saturating_add(applied_args.len())),
+            HeapObject::Str { bytes } | HeapObject::Bytes { bytes } => bytes.len(),
+            HeapObject::BigInt { value } => {
+                let value = self.big_ints.get(nursery, *value);
+                std::mem::size_of::<BigInt>().saturating_add(big_int_magnitude_bytes(value))
+            }
+            HeapObject::Chan(channel) => payload_bytes(channel.queue.len()),
+            HeapObject::Data0 { .. }
+            | HeapObject::Data1 { .. }
+            | HeapObject::Data2 { .. }
+            | HeapObject::IoAction(_) => 0,
+            HeapObject::Forwarded(_) => {
+                solveig_base::ice!("forwarding entry reached managed-heap accounting")
+            }
+        };
+        std::mem::size_of::<HeapObject>().saturating_add(side_bytes)
     }
 
     #[inline]
@@ -448,11 +514,13 @@ impl Heap {
             solveig_base::ice!("normal allocation attempted to publish a forwarding entry");
         }
 
+        let object_bytes = self.object_managed_size_bytes(&obj, true);
         let id = ObjId(
             u32::try_from(self.nursery.len())
                 .unwrap_or_else(|_| solveig_base::ice!("nursery object id overflow")),
         );
         self.nursery.push(obj);
+        self.managed_bytes = self.managed_bytes.saturating_add(object_bytes);
         Value::Obj(id)
     }
 
@@ -537,6 +605,9 @@ impl Heap {
         };
         channel.queue = next;
         *self.get_mut(id.0) = HeapObject::Chan(channel);
+        self.managed_bytes = self
+            .managed_bytes
+            .saturating_add(std::mem::size_of::<Value>());
     }
 
     pub(crate) fn pop_channel(&mut self, id: ChanId) -> Option<Value> {
@@ -559,6 +630,10 @@ impl Heap {
             self.payloads.free_old_span(consumed);
         }
         *self.get_mut(id.0) = HeapObject::Chan(channel);
+        self.managed_bytes = self
+            .managed_bytes
+            .checked_sub(std::mem::size_of::<Value>())
+            .unwrap_or_else(|| solveig_base::ice!("channel payload accounting underflow"));
         Some(value)
     }
 
@@ -673,27 +748,27 @@ impl Heap {
         }
     }
 
-    pub fn alloc_str(&mut self, value: &str) -> Value {
-        let bytes = self.bytes.alloc_nursery(value.as_bytes());
-        self.alloc(HeapObject::Str { bytes })
+    pub(crate) fn alloc_str(&mut self, value: &str) -> Result<Value, ManagedAllocationError> {
+        let bytes = self.bytes.alloc_nursery(value.as_bytes())?;
+        Ok(self.alloc(HeapObject::Str { bytes }))
     }
 
     pub fn str_value(&self, owner: ObjId, bytes: ByteRef) -> &str {
         self.bytes.as_str(self.is_nursery_id(owner), bytes)
     }
 
-    pub fn alloc_bytes(&mut self, value: &[u8]) -> Value {
-        let bytes = self.bytes.alloc_nursery(value);
-        self.alloc(HeapObject::Bytes { bytes })
+    pub(crate) fn alloc_bytes(&mut self, value: &[u8]) -> Result<Value, ManagedAllocationError> {
+        let bytes = self.bytes.alloc_nursery(value)?;
+        Ok(self.alloc(HeapObject::Bytes { bytes }))
     }
 
     pub fn bytes_value(&self, owner: ObjId, bytes: ByteRef) -> &[u8] {
         self.bytes.as_slice(self.is_nursery_id(owner), bytes)
     }
 
-    pub fn alloc_big_int(&mut self, value: BigInt) -> Value {
-        let value = self.big_ints.alloc_nursery(value);
-        self.alloc(HeapObject::BigInt { value })
+    pub(crate) fn alloc_big_int(&mut self, value: BigInt) -> Result<Value, ManagedAllocationError> {
+        let value = self.big_ints.alloc_nursery(value)?;
+        Ok(self.alloc(HeapObject::BigInt { value }))
     }
 
     pub fn big_int_value(&self, owner: ObjId, value: BigIntRef) -> &BigInt {
@@ -705,6 +780,7 @@ impl Heap {
         self.payloads.clear_nursery();
         self.bytes.clear_nursery();
         self.big_ints.clear_nursery();
+        self.managed_bytes = self.scan_managed_size_bytes();
         self.allocation_limit = self.nursery_slot_count;
         self.promoted_since_major = self
             .promoted_since_major
@@ -718,6 +794,7 @@ impl Heap {
     }
 
     pub(crate) fn finish_major_collection(&mut self, live: usize) {
+        self.managed_bytes = self.scan_managed_size_bytes();
         self.promoted_since_major = 0;
         self.next_major_at = next_major_threshold_after_collection(self.gc_stress, live);
         self.major_collections += 1;
@@ -750,6 +827,15 @@ impl Heap {
         self.next_major_at = next_major_at;
         self.nursery = Vec::with_capacity(nursery_slot_count);
     }
+}
+
+fn payload_bytes(len: usize) -> usize {
+    len.saturating_mul(std::mem::size_of::<Value>())
+}
+
+fn big_int_magnitude_bytes(value: &BigInt) -> usize {
+    let bytes = value.bits().div_ceil(8);
+    usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
 fn gc_stress_enabled() -> bool {
@@ -792,6 +878,28 @@ fn next_major_threshold_after_collection(gc_stress: bool, live: usize) -> usize 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_size_counts_each_variable_payload_once() {
+        let mut heap = Heap::default();
+        heap.alloc_str("solveig")
+            .expect("test string allocation should fit host memory");
+        heap.alloc_bytes(&[1, 2, 3, 4, 5])
+            .expect("test byte allocation should fit host memory");
+        let big_int = BigInt::from(1u8) << 80;
+        let big_int_bytes = Heap::big_int_allocation_size(&big_int);
+        heap.alloc_big_int(big_int)
+            .expect("test BigInt allocation should fit host memory");
+        let mut fields = vec![Value::Int(1), Value::Int(2), Value::Int(3)];
+        let fields = heap.alloc_payload_from_stack_tail(&mut fields, 3);
+        heap.alloc(HeapObject::DataN { tag: 0, fields });
+
+        let expected = Heap::byte_value_allocation_size("solveig".len())
+            .saturating_add(Heap::byte_value_allocation_size(5))
+            .saturating_add(big_int_bytes)
+            .saturating_add(Heap::payload_value_allocation_size(3));
+        assert_eq!(heap.managed_size_bytes(), expected);
+    }
 
     #[test]
     fn gc_stress_uses_low_fixed_threshold_by_default() {
@@ -1132,11 +1240,14 @@ pub struct BigIntStore {
 }
 
 impl BigIntStore {
-    fn alloc_nursery(&mut self, value: BigInt) -> BigIntRef {
+    fn alloc_nursery(&mut self, value: BigInt) -> Result<BigIntRef, ManagedAllocationError> {
+        self.nursery_values
+            .try_reserve(1)
+            .map_err(|_reserve_error| ManagedAllocationError)?;
         let index = u32::try_from(self.nursery_values.len())
             .unwrap_or_else(|_| solveig_base::ice!("BigInt nursery index overflow"));
         self.nursery_values.push(value);
-        BigIntRef(index)
+        Ok(BigIntRef(index))
     }
 
     fn get(&self, nursery: bool, value: BigIntRef) -> &BigInt {
@@ -1213,16 +1324,17 @@ impl ByteStore {
             .expect("ICE: Solveig heap string bytes must be valid UTF-8")
     }
 
-    fn reserve_nursery_span(&mut self, len: usize) -> ByteRef {
+    fn reserve_nursery_span(&mut self, len: usize) -> Result<ByteRef, ManagedAllocationError> {
         if len == 0 {
-            return Self::empty();
+            return Ok(Self::empty());
         }
         let start = self.nursery_bytes.len();
-        self.nursery_bytes.resize(start + len, 0);
-        ByteRef {
-            start,
-            end: start + len,
-        }
+        self.nursery_bytes
+            .try_reserve_exact(len)
+            .map_err(|_reserve_error| ManagedAllocationError)?;
+        let end = start.checked_add(len).ok_or(ManagedAllocationError)?;
+        self.nursery_bytes.resize(end, 0);
+        Ok(ByteRef { start, end })
     }
 
     fn take_old_free_span(&mut self, len: usize) -> Option<ByteRef> {
@@ -1259,13 +1371,13 @@ impl ByteStore {
         }
     }
 
-    fn alloc_nursery(&mut self, bytes: &[u8]) -> ByteRef {
-        let span = self.reserve_nursery_span(bytes.len());
+    fn alloc_nursery(&mut self, bytes: &[u8]) -> Result<ByteRef, ManagedAllocationError> {
+        let span = self.reserve_nursery_span(bytes.len())?;
         self.nursery_bytes
             .get_mut(span.start..span.end)
             .expect("ICE: nursery byte allocation span out of bounds")
             .copy_from_slice(bytes);
-        span
+        Ok(span)
     }
 
     fn copy_nursery_to_old(&mut self, source: ByteRef) -> ByteRef {

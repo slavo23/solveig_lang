@@ -50,7 +50,7 @@ impl Interpreter<'_> {
                 {
                     Ok(Some(value)) => {
                         self.safe_point();
-                        let value = self.heap.alloc_str(&value);
+                        let value = self.alloc_managed_str(&value)?;
                         Ok(EnvironmentOutcome::Value(
                             self.alloc_maybe_value(Some(value))?,
                         ))
@@ -82,7 +82,7 @@ impl Interpreter<'_> {
                 let program_name = self.io.program_name().to_string();
                 self.safe_point();
                 Ok(EnvironmentOutcome::Value(
-                    self.heap.alloc_str(&program_name),
+                    self.alloc_managed_str(&program_name)?,
                 ))
             }
         }
@@ -103,7 +103,7 @@ impl Interpreter<'_> {
                     )));
                 };
                 self.safe_point();
-                return Ok(FilesystemOutcome::Value(self.heap.alloc_str(&path)));
+                return Ok(FilesystemOutcome::Value(self.alloc_managed_str(&path)?));
             }
             FilesystemAction::SetCurrentDirectory { path } => {
                 FilesystemRequest::SetCurrentDirectory(

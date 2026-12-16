@@ -15,9 +15,9 @@ including variable-size managed payloads and relevant host-side state.
 
 ## Acceptance criteria
 
-- [ ] One enormous payload cannot bypass the documented heap/resource budget as
+- [x] One enormous payload cannot bypass the documented heap/resource budget as
       a single slot.
-- [ ] Limits have meaningful units and user-facing names.
-- [ ] Accounting does not double-count shared storage.
-- [ ] Documentation distinguishes managed heap, process, and host resources.
-- [ ] The `vm-runtime` profile passes.
+- [x] Limits have meaningful units and user-facing names.
+- [x] Accounting does not double-count shared storage.
+- [x] Documentation distinguishes managed heap, process, and host resources.
+- [x] The `vm-runtime` profile passes.

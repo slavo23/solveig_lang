@@ -146,9 +146,13 @@ data Defect =
 multiplication, negation, absolute value, division, and exponentiation raise
 `IntegerOverflow` when the exact result is outside the signed 64-bit range.
 Use `BigInt` when growth is an ordinary part of the domain. The VM raises
-`StackExhausted` or `HeapExhausted` at its managed process-stack or live-object
-ceiling. Heap exhaustion is reported only after a full collection confirms
-that the retained live set is still at the ceiling.
+`StackExhausted` at its managed process-stack entry ceiling and
+`HeapExhausted` at its managed-heap byte ceiling. The heap budget includes
+variable-size strings, bytes, constructor and closure payloads, channel queue
+values, and big integers rather than merely counting object slots. Heap
+exhaustion is reported only after a full collection confirms that the retained
+live set is still over budget; a single value too large ever to fit is rejected
+before publication.
 
 `spawn` is the resource-admission boundary for green threads. It raises
 `ProcessExhausted` when another child would exceed the live-process count and

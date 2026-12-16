@@ -48,7 +48,7 @@ construction.
 It would be a mistake to retain one builder for the entire image. At 512 by
 512, millions of tiny builder nodes and channel strings would remain reachable
 simultaneously even though the resulting file is only about three megabytes.
-That representation can legitimately reach the VM's managed live-object
+That representation can legitimately reach the VM's managed-heap byte
 ceiling.
 
 This renderer instead follows a bounded-memory pipeline:
