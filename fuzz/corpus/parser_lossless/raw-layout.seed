@@ -1,0 +1,3 @@
+0import std.io (printLine
+main = case [1, 2 of
+    x :: xs => printLine "broken"

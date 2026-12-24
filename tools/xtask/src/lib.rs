@@ -18,7 +18,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> bool {
         [command, action] if command == "agent" => agent::run(action),
         _ => {
             eprintln!(
-                "usage:\n  cargo xtask test [fast|host|ide|examples|stress|all]\n  \
+                "usage:\n  cargo xtask test [fast|host|ide|examples|stress|adversarial|all]\n  \
                  cargo xtask agent [start|status|doctor|verify|finish]"
             );
             false

@@ -60,7 +60,7 @@ shared-state abstraction.
 | `tempfile` | tests | RAII temp directories. The current `temp_root` uses clock-based names and manual cleanup, leaking directories when a test panics. |
 | `pretty_assertions` | tests | Structural coloured diffs on `assert_eq!` failure. |
 | `proptest` | tests | Properties, specifically the formatter's round-trip and idempotence gates (Phase T). |
-| `arbitrary` + `cargo-fuzz` | fuzz targets | Two targets: the parser must never panic and must always produce a lossless CST; the VM must never panic on valid bytecode, only return `RuntimeError`. This is how invariant I2 gets verified rather than grepped. |
+| `arbitrary` + `cargo-fuzz` | fuzz targets | Four bounded targets: arbitrary-byte and structured-depth parser input; freely malformed bytecode at the verifier boundary; structure-aware verifier corruptions covering every `BytecodeErrorKind`; and checked source through verification and VM execution. Malformed bytecode is never executed. Fuzz-only dependencies stay outside the production workspace graph. |
 | `divan` **or** `criterion` | benches (Phase O) | Pick one at task O1 and record which. `divan` is simpler; `criterion` is the standard. |
 
 ## Approved at point of need (raise a DECISIONS entry first)

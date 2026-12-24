@@ -65,6 +65,19 @@ pub(super) fn run(tier: &str) -> bool {
                     "--ignored",
                 ])
         }
+        "adversarial" => {
+            run_cargo(&[
+                "test",
+                "--manifest-path",
+                "fuzz/Cargo.toml",
+                "--lib",
+                "--locked",
+            ]) && run_cargo(&["test", "-p", "solveig-vm", "adversarial_"])
+                && run_cargo_with_env(
+                    &["test", "-p", "solveig-vm", "adversarial_"],
+                    &[("SOLVEIG_GC_STRESS", "1")],
+                )
+        }
         "all" => run_cargo(&["test", "--workspace", "--all-features"]),
         _ => {
             eprintln!("unknown test tier `{tier}`");

@@ -9910,3 +9910,66 @@ unchanged.
 Next: HARDEN-007 — Adversarial validation and fuzzing. Add time-bounded malformed
 source and bytecode targets, scheduler/channel/timer/interruption state models,
 GC/IO cancellation stress, and documented advisory/sanitizer/Miri coverage.
+
+### 2026-12-23 — HARDEN-007 ADVERSARIAL VALIDATION AND FUZZING DONE
+
+Did: Replaced the two narrow fuzz entry points with four bounded, reusable
+harnesses. The parser target explicitly decodes arbitrary bytes, checks
+losslessness for structured source within the accepted nesting domain, and
+generates parenthesis and list depth immediately below, at, and above the
+parser limit. The malformed bytecode target varies chunk/global/constructor/
+constant metadata, every instruction family, match tables, bind slots, control
+flow, and patterns up to the verifier's depth boundary. A second target starts
+from valid programs and deterministically reaches every public
+`BytecodeErrorKind`. Neither executes unverified bytes. The source-to-VM target
+generates bounded arithmetic, branches, lists, and maps, then enters execution
+only through the existing checked and verified driver pipeline.
+
+Committed machine-independent seeds now live under `fuzz/corpus`; the stable
+fuzz-library tests literally replay every seed. Raw parser seeds use `.seed`
+rather than `.sv`, so repository source-corpus tests cannot mistake their mode
+byte for Solveig text. Fixed-seed VM tests compare 512 channel operations with a
+FIFO/close reference model and 64 virtual timers with a sorted interruption
+model. A gated worker request proves explicit collection preserves process
+roots while cancellation completes and the request is reaped, using no sleep,
+public network, or wall-clock race. `cargo xtask test adversarial` runs the
+corpus and models normally and with `SOLVEIG_GC_STRESS=1`.
+
+Added pull-request CI for the complete and adversarial gates, Rust formatting,
+strict workspace and separate-fuzz-graph Clippy, stale snapshot rejection, and
+RustSec advisory scanning. Weekly/manual Linux hardening gives each of the four
+libFuzzer targets 60 seconds with a five-second per-input timeout and 8 KiB
+limit, runs the VM models under AddressSanitizer on x86_64 Linux, and runs the
+pure syntax library under Miri. Documentation makes the Linux/nightly support
+boundary explicit and keeps VM host workers, sockets, TLS, and processes out of
+unsupported Miri claims. The independent fuzz lockfile pins the same validated
+`ureq` release as production so strict linting cannot silently select a newer
+host-client graph.
+
+Evidence: all four deterministic fuzz-library tests pass; the parser
+libFuzzer campaign completed 2,909 inputs in 11 seconds and found two harness
+contract mistakes that were corrected before the final clean run. The three VM
+models pass normally and through the adversarial GC-stress tier. The complete
+VM GC-stress suite passes (75 active tests, one intentional child fixture
+ignored). The authoritative complete gate passes on the final production tree:
+5 conformance tests, 167 comprehensive integration tests, 75 active VM tests,
+and every workspace unit, formatter, package, LSP, and doc target. Strict
+workspace and fuzz-graph Clippy pass with warnings denied; Rust and fuzz
+formatting checks, `git diff --check`, and the fingerprint-bound `compiler`
+profile pass; no `.snap.new` remains. Nightly-only verifier/VM mutation,
+AddressSanitizer, Miri, and advisory campaigns are scheduled rather than made a
+global developer-toolchain prerequisite. Benchmarks were not run because no
+performance claim is made. No commit was made.
+
+Architecture/registry/library audit: Decision #184 owns the deterministic-
+versus-scheduled validation split, bytecode trust boundary, time budgets, and
+tool/platform support. ARCHITECTURE and LIBRARIES record the stable tier, four
+fuzz targets, and fuzz-only dependency graph. No production dependency, stored
+compiler/VM type, public language API, scheduler, timer, host effect, or global
+mutable state changed, so TYPE_REGISTRY.md is unchanged.
+
+Next: HARDEN-008 — Production-readiness audit. Repeat the source,
+panic/unsafe, liveness, resource, dependency, adversarial, and documentation
+audits across the fully hardened tree; close each finding or record an explicit
+supported boundary, then produce the residual-risk and release-readiness
+report.

@@ -4497,3 +4497,45 @@ feature for the one permit. Deterministic tests block compiler entry, prove
 request progress and latest-only completion under 32 burst revisions, and prove
 a mid-pipeline cancellation can be followed by a successful incrementally
 reused check.
+
+## #184 — 2026-12-23 — HARDEN-007 — Layered, bounded adversarial validation
+Context: Hand-selected valid programs and two narrow fuzz targets did not
+continuously exercise arbitrary parser input, malformed bytecode metadata,
+verifier error categories, scheduler state transitions, or cancellation while
+the collector was active. Requiring libFuzzer, sanitizers, or Miri in the normal
+developer loop would also make correctness depend on a particular toolchain and
+platform rather than on a deterministic repository-owned baseline.
+
+Decision: Split adversarial validation into a stable deterministic tier and
+scheduled specialist campaigns. Committed, machine-independent corpora exercise
+arbitrary bytes through an explicit UTF-8 decoding boundary, accepted source
+losslessness, and nesting immediately below, at, and above the parser limit.
+Malformed bytecode varies bounded metadata, instructions, match tables, and
+pattern depth but stops at `BytecodeProgram::verify`. A second structure-aware
+generator begins with valid programs and deterministically reaches every public
+`BytecodeErrorKind`. Only the existing checked source-to-bytecode pipeline may
+execute a program in the VM.
+
+Use fixed-seed state-model tests for channel FIFO/close behavior and virtual
+timer/interruption ordering. Use a gated host request, explicit collection, and
+bounded completion wait to prove that cancellation preserves roots and reaps
+the request without sleeps or public networking. `cargo xtask test adversarial`
+runs these tests normally and under GC stress on stable Rust. Weekly and manual
+Linux CI gives each of four libFuzzer targets a 60-second campaign, bounds every
+input to five seconds and 8 KiB, runs the VM models under AddressSanitizer on
+`x86_64-unknown-linux-gnu`, and runs only the pure syntax library under Miri.
+Pull-request CI additionally runs the complete gate, deterministic adversarial
+tier, strict format/Clippy checks, stale-snapshot rejection, and RustSec
+advisory scanning.
+
+Consequences: Every hardened boundary has a reproducible offline regression
+path, while tool-specific undefined-behavior and mutation coverage remains
+explicitly platform-bounded and time-bounded. Crashes or useful coverage inputs
+can be minimized into the committed corpus instead of relying on a global
+random generator. VM host workers, sockets, TLS, and processes are deliberately
+outside Miri and remain covered by hermetic runtime tests, GC stress, fuzzing,
+and AddressSanitizer. The separate fuzz dependency graph pins the existing
+production-compatible `ureq` release so strict linting cannot drift from the
+workspace lockfile. No production dependency, stored compiler/VM type, public
+language API, scheduler, timer, host effect, or global mutable state changes;
+TYPE_REGISTRY.md is unchanged.

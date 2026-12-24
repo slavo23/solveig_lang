@@ -150,6 +150,13 @@ validate planning state, generate current-task summaries, and record validation
 evidence, but contains no compiler, runtime, fixture, assertion, or language
 behavior and is never a production dependency.
 
+Adversarial validation has two layers. The stable, deterministic `adversarial`
+tier replays committed parser/bytecode corpora and fixed-seed VM state models,
+including GC-stressed cancellation. Scheduled CI owns bounded libFuzzer,
+AddressSanitizer, and Miri campaigns on their supported nightly Linux targets.
+Raw malformed bytecode stops at the verifier boundary; only bytecode produced
+by the checked source pipeline may enter the interpreter.
+
 ## 3. Hard dependency rules
 
 - **No upward dependencies, ever.** `solveig-check` may not use

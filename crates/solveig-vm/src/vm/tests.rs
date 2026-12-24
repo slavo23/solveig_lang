@@ -2257,6 +2257,240 @@ fn spawn_limits_reject_without_leaking_a_process() {
     assert!(runtime.run_queue.is_empty());
 }
 
+#[test]
+fn adversarial_channel_state_model_matches_fifo_and_close_semantics() {
+    let program = program(vec![global("main", int(0))], Vec::new(), &[]);
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
+    let process = runtime.allocate_process();
+    runtime.run_queue.clear();
+    let mut process = runtime.take_process(process);
+    let mut model = std::collections::VecDeque::new();
+    let mut closed = false;
+    let mut seed = 0x5eed_cafe_f00d_beefu64;
+
+    let mut interpreter = Interpreter::new(&mut runtime, &mut process);
+    let channel = interpreter.alloc_channel(None);
+    let channel = interpreter
+        .expect_channel_id(channel, "adversarial channel model")
+        .expect("newly allocated channel should be valid");
+
+    for step in 0..512 {
+        if step == 384 {
+            assert!(matches!(
+                interpreter.close_channel_value(channel),
+                super::channel::ChannelOutcome::Ready(Value::Unit)
+            ));
+            closed = true;
+        }
+
+        let choice = next_adversarial_u64(&mut seed) % 3;
+        if choice < 2 {
+            let value = Value::Int((next_adversarial_u64(&mut seed) % 10_000) as i64);
+            match interpreter.send_channel(channel, value) {
+                super::channel::ChannelOutcome::Ready(Value::Unit) if !closed => {
+                    model.push_back(value);
+                }
+                super::channel::ChannelOutcome::Closed if closed => {}
+                _ => panic!("channel send diverged from the reference model at step {step}"),
+            }
+        } else {
+            let expected = model.pop_front();
+            match (interpreter.recv_channel(channel, false), expected, closed) {
+                (super::channel::ChannelOutcome::Ready(actual), Some(expected), _) => {
+                    assert_eq!(actual, expected, "FIFO value differed at step {step}");
+                }
+                (super::channel::ChannelOutcome::Empty, None, false)
+                | (super::channel::ChannelOutcome::Closed, None, true) => {}
+                _ => panic!("channel receive diverged from the reference model at step {step}"),
+            }
+        }
+    }
+
+    while let Some(expected) = model.pop_front() {
+        assert!(matches!(
+            interpreter.recv_channel(channel, false),
+            super::channel::ChannelOutcome::Ready(actual) if actual == expected
+        ));
+    }
+    assert!(matches!(
+        interpreter.recv_channel(channel, false),
+        super::channel::ChannelOutcome::Closed
+    ));
+}
+
+#[test]
+fn adversarial_timer_interruption_model_matches_scheduler_order() {
+    let program = program(vec![global("main", int(0))], Vec::new(), &[]);
+    let mut runtime = Runtime::new_for_test(lower_to_bytecode(&program));
+    runtime.timers = TimerQueue::virtual_time();
+    let controller = runtime.allocate_process();
+    runtime.run_queue.clear();
+    let mut seed = 0x7a11_0ca1_1eed_1234u64;
+    let mut timers = Vec::new();
+
+    for _ in 0..64 {
+        let process = runtime.allocate_process();
+        let milliseconds = 1 + next_adversarial_u64(&mut seed) % 16;
+        let deadline = runtime.timers.register(process, milliseconds);
+        runtime.processes.require_mut(process).status =
+            ProcStatus::Blocked(BlockReason::Timer(deadline));
+        timers.push((milliseconds, process));
+    }
+    runtime.run_queue.clear();
+
+    let interrupted = timers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, process))| (index % 5 == 2).then_some(*process))
+        .collect::<Vec<_>>();
+    let mut controller_process = runtime.take_process(controller);
+    {
+        let mut interpreter = Interpreter::new(&mut runtime, &mut controller_process);
+        for process in &interrupted {
+            interpreter
+                .interrupt_thread(Value::ThreadId(process.as_u64()))
+                .expect("timer interruption should succeed");
+        }
+    }
+    runtime.restore_process(controller_process);
+
+    let mut expected = interrupted.clone();
+    let mut remaining = timers
+        .into_iter()
+        .filter(|(_, process)| !interrupted.contains(process))
+        .collect::<Vec<_>>();
+    remaining.sort_unstable();
+    expected.extend(remaining.into_iter().map(|(_, process)| process));
+
+    for expected in expected {
+        assert_eq!(
+            scheduler::next_runnable(&mut runtime),
+            Ok(expected),
+            "scheduler order diverged from the timer/interruption model"
+        );
+    }
+}
+
+#[test]
+fn adversarial_gc_preserves_roots_while_blocked_io_is_cancelled() {
+    struct GatedRead {
+        entered: Option<std::sync::mpsc::Sender<()>>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl std::io::Read for GatedRead {
+        fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(entered) = self.entered.take() {
+                entered
+                    .send(())
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+            }
+            self.release
+                .recv()
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            Ok(0)
+        }
+    }
+
+    let program = program(vec![global("main", int(0))], Vec::new(), &[]);
+    let bytecode = lower_to_bytecode(&program);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let input = Box::new(std::io::BufReader::new(GatedRead {
+        entered: Some(entered_tx),
+        release: release_rx,
+    }));
+
+    thread::scope(|scope| {
+        let io = IoSubsystem::start(
+            scope,
+            input,
+            Box::new(Vec::new()),
+            Box::new(Vec::new()),
+            (false, false),
+            &[],
+            Path::new("."),
+        )
+        .expect("IO workers should start");
+        let mut runtime = Runtime::new_with_io(bytecode, io);
+        let blocked = runtime.allocate_process();
+        runtime.run_queue.clear();
+        let rooted = runtime.alloc_str_for_test("blocked-root");
+        runtime
+            .processes
+            .require_mut(blocked)
+            .temporary_roots
+            .push(rooted);
+        let request = runtime
+            .io
+            .issue(blocked, io_worker::IoRequest::ReadLine)
+            .expect("read request should enter the worker pool");
+        runtime.processes.require_mut(blocked).status =
+            ProcStatus::Blocked(BlockReason::Io(request));
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("input worker should reach the deterministic gate");
+
+        for round in 0..32 {
+            for value in 0..32 {
+                let _ = runtime.alloc_str_for_test(&format!("garbage-{round}-{value}"));
+            }
+            runtime.collect_all_process_roots_for_test();
+            assert_process_root_text(&runtime, blocked, "blocked-root");
+        }
+
+        let controller = runtime.allocate_process();
+        runtime.run_queue.clear();
+        let mut controller_process = runtime.take_process(controller);
+        {
+            let mut interpreter = Interpreter::new(&mut runtime, &mut controller_process);
+            interpreter
+                .interrupt_thread(Value::ThreadId(blocked.as_u64()))
+                .expect("blocked IO interruption should succeed");
+        }
+        runtime.restore_process(controller_process);
+        assert_eq!(
+            perform_process_io(&mut runtime, blocked, Value::Unit),
+            StepOutcome::Interrupted(Interruption::Killed)
+        );
+
+        release_tx
+            .send(())
+            .expect("input worker should still own the release gate");
+        assert!(
+            runtime
+                .io
+                .wait_completion_timeout(std::time::Duration::from_secs(2))
+                .expect("cancelled completion should be consumed cleanly")
+                .is_none()
+        );
+        runtime.collect_all_process_roots_for_test();
+        assert_process_root_text(&runtime, blocked, "blocked-root");
+    });
+}
+
+fn assert_process_root_text(runtime: &Runtime, process: ProcessId, expected: &str) {
+    let [Value::Obj(root), ..] = runtime
+        .processes
+        .require(process)
+        .temporary_roots
+        .as_slice()
+    else {
+        panic!("process root was not a managed object");
+    };
+    let HeapObject::Str { bytes } = runtime.heap.get(*root) else {
+        panic!("process root was not a string");
+    };
+    assert_eq!(runtime.heap.str_value(*root, *bytes), expected);
+}
+
+fn next_adversarial_u64(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
 fn run_main(program: &CCProgram) -> String {
     run_entry(program, "main")
 }

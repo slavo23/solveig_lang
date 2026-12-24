@@ -16,8 +16,8 @@ cancellation, and GC interactions beyond hand-selected valid programs.
 
 ## Acceptance criteria
 
-- [ ] Every hardened boundary has a time-bounded adversarial target.
-- [ ] Fuzz corpora are deterministic and useful without public networking.
-- [ ] CI commands and expected scheduling are documented.
-- [ ] Any unsupported sanitizer/platform combination is explicit.
-- [ ] The `compiler` profile passes after focused campaigns.
+- [x] Every hardened boundary has a time-bounded adversarial target.
+- [x] Fuzz corpora are deterministic and useful without public networking.
+- [x] CI commands and expected scheduling are documented.
+- [x] Any unsupported sanitizer/platform combination is explicit.
+- [x] The `compiler` profile passes after focused campaigns.

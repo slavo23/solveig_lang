@@ -1,0 +1,49 @@
+name: Scheduled hardening
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Bounded fuzz campaigns
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo +nightly fuzz run parser_lossless -- -max_total_time=60 -timeout=5 -max_len=8192
+      - run: cargo +nightly fuzz run bytecode_verifier_malformed -- -max_total_time=60 -timeout=5 -max_len=8192
+      - run: cargo +nightly fuzz run bytecode_verifier_structured -- -max_total_time=60 -timeout=5 -max_len=8192
+      - run: cargo +nightly fuzz run vm_pipeline_no_panic -- -max_total_time=60 -timeout=5 -max_len=8192
+
+  address-sanitizer:
+    name: VM model tests under ASan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTFLAGS: -Zsanitizer=address
+      ASAN_OPTIONS: detect_leaks=1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - run: cargo +nightly test -p solveig-vm adversarial_ --target x86_64-unknown-linux-gnu
+
+  miri:
+    name: Pure syntax tests under Miri
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - run: cargo +nightly miri setup
+      - run: cargo +nightly miri test -p solveig-syntax --lib

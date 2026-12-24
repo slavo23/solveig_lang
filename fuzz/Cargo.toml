@@ -10,10 +10,17 @@ cargo-fuzz = true
 [dependencies]
 arbitrary = { version = "1", features = ["derive"] }
 libfuzzer-sys = "0.4"
+num-bigint = "0.4.6"
+solveig-ast = { path = "../crates/solveig-ast" }
 solveig-base = { path = "../crates/solveig-base" }
 solveig-driver = { path = "../crates/solveig-driver" }
+solveig-lower = { path = "../crates/solveig-lower" }
 solveig-syntax = { path = "../crates/solveig-syntax" }
+solveig-vm = { path = "../crates/solveig-vm" }
 tempfile = "3"
+# Keep this independent workspace on the host-client version validated by the
+# production lockfile instead of silently selecting a newer compatible graph.
+ureq = "=3.4.0"
 
 [[bin]]
 name = "parser_lossless"
@@ -25,6 +32,20 @@ bench = false
 [[bin]]
 name = "vm_pipeline_no_panic"
 path = "fuzz_targets/vm_pipeline_no_panic.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bytecode_verifier_malformed"
+path = "fuzz_targets/bytecode_verifier_malformed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bytecode_verifier_structured"
+path = "fuzz_targets/bytecode_verifier_structured.rs"
 test = false
 doc = false
 bench = false
