@@ -133,9 +133,10 @@ the 16-byte layout guards left `vm/arithmetic_dispatch` statistically
 unchanged: 15.263–15.346 ms (15.295 ms estimate) before and 15.333–15.430 ms
 (15.376 ms estimate) after. `Value` and `Instr` are both currently 16 bytes.
 A controlled release-mode checked-fetch variant measured 15.055–15.114 ms
-(15.084 ms estimate), while the retained debug-asserted unchecked fetch
+(15.084 ms estimate), while the then-current debug-asserted unchecked fetch
 measured 14.997–15.026 ms (15.009 ms estimate), a 0.50% point-estimate
-reduction below the benchmark's practical noise threshold.
+reduction below the benchmark's practical noise threshold. That historical
+unchecked implementation was later removed; current VM access is checked.
 
 The new global call-site cache reduced `vm/global_load` from 15.984–16.184 ms
 (16.052 ms estimate) to 15.218–15.408 ms (15.323 ms estimate), 4.54% less

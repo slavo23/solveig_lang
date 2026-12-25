@@ -90,6 +90,12 @@ pub(crate) struct WorkspaceCheckOutcome {
     failed: bool,
 }
 
+// Rebuilding at this ceiling bounds identifiers retained only by superseded
+// edits while leaving ordinary incremental sessions uninterrupted. A single
+// active project may legitimately contain more symbols; in that case each
+// check remains correct and the next check starts from fresh compiler state.
+const MAX_RETAINED_INTERNED_SYMBOLS: usize = 32 * 1024;
+
 enum LspFailure {
     Panic,
 }
@@ -380,6 +386,8 @@ impl Workspace {
     ) -> Option<WorkspaceCheckOutcome> {
         if self.poisoned {
             self.rebuild_compilation();
+        } else {
+            self.rebuild_compilation_if_interned_symbols_exceed(MAX_RETAINED_INTERNED_SYMBOLS);
         }
 
         let root = self.root.clone();
@@ -510,6 +518,21 @@ impl Workspace {
             self.compilation.set_overlay(path, text.clone());
         }
         self.poisoned = false;
+    }
+
+    fn rebuild_compilation_if_interned_symbols_exceed(&mut self, maximum: usize) -> bool {
+        let retained = self.compilation.session().interned_symbol_count();
+        if retained <= maximum {
+            return false;
+        }
+        tracing::info!(
+            root = %self.root.display(),
+            retained,
+            maximum,
+            "Rebuilding Solveig workspace to release symbols from superseded edits"
+        );
+        self.rebuild_compilation();
+        true
     }
 }
 
@@ -1068,6 +1091,49 @@ main = 1
         assert_repeated_document_edits_keep_retained_lsp_state_bounded(
             "bounded_edits",
             DEFAULT_RETAINED_STATE_EDITS,
+        );
+    }
+
+    #[test]
+    fn workspace_rebuild_releases_superseded_symbols_and_preserves_overlays() {
+        let project_root = temp_root("interner_rebuild");
+        let source = project_root.join("scratch.sv");
+        let initial = "oldIdentifier : Int\noldIdentifier = 1\n";
+        write_source(&source, initial);
+        let mut workspace = Workspace::new(&project_root, &source);
+        workspace.synchronize_open_files(BTreeMap::from([(source.clone(), initial.to_string())]));
+        let first = workspace
+            .check(PositionEncoding::Utf16, ServerConfig::default(), &|| false)
+            .expect("initial workspace check should complete");
+        assert!(!first.failed);
+        let retained = workspace.compilation.session().interned_symbol_count();
+        assert!(retained > 0);
+
+        let current = "currentIdentifier : Int\ncurrentIdentifier = 2\n";
+        workspace.synchronize_open_files(BTreeMap::from([(source.clone(), current.to_string())]));
+        assert!(workspace.rebuild_compilation_if_interned_symbols_exceed(retained - 1));
+        assert_eq!(workspace.compilation.session().interned_symbol_count(), 0);
+
+        let second = workspace
+            .check(PositionEncoding::Utf16, ServerConfig::default(), &|| false)
+            .expect("rebuilt workspace check should complete");
+        assert!(!second.failed);
+        assert!(
+            second
+                .diagnostics
+                .values()
+                .all(|diagnostics| diagnostics.is_empty()),
+            "rebuilt workspace should check the current overlay"
+        );
+        let snapshot = second
+            .snapshot
+            .expect("valid overlay should retain a snapshot");
+        assert!(
+            snapshot
+                .source_map
+                .files()
+                .iter()
+                .any(|file| file.path == source && file.src.contains("currentIdentifier"))
         );
     }
 

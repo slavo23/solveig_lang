@@ -112,7 +112,11 @@ transfers that charge rather than duplicating it. Scheduler storage remains a
 separate deterministic admission budget. Host IO requests retain ownership of
 bounded buffers, handles, and tasks until lifecycle cleanup or transfer into a
 managed value, so host storage is neither hidden inside the managed budget nor
-charged twice.
+charged twice. Decision #185 separates monotonic 64-bit host identities from
+live-only ordered maps: closing a handle, socket, HTTP upload, or scoped child
+removes all per-resource routing and descriptive metadata, while a stale id
+remains a harmless miss. A cancelled acquisition that completed on a worker is
+closed before its unclaimed route is discarded.
 
 **`solveig-report`** — renders `Diagnostic` values to a terminal via ariadne.
 The only crate that may depend on ariadne.
@@ -139,6 +143,10 @@ compiler lane behind a single admission permit. A monotonic revision cancels
 obsolete work cooperatively at driver-owned frontend boundaries; only the
 current revision may replace a snapshot or publish diagnostics. Editor requests
 continue to read the last completed snapshot while a check is active.
+Compiler workspaces also rebuild after exceeding 32,768 interned symbols. The
+rebuild reapplies current overlays and releases identifiers retained only by superseded
+edits; a currently active project may itself exceed that threshold and remains
+supported, at the cost of rebuilding again before its next check.
 
 **`solveig`** — the CLI: argument parsing, choosing what to run, rendering
 diagnostics via `solveig-report`, and applying the VM's returned `ExitStatus` to

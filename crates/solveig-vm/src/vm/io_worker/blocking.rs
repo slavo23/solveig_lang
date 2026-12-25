@@ -23,7 +23,7 @@ pub(super) fn worker_loop(
                     .and_then(|()| host.stderr.flush());
                 continue;
             }
-            IoWork::CloseHttp(handle) => {
+            IoWork::CloseHandle(handle) => {
                 // Cancellation before acquisition was observed has no Solveig
                 // owner to run the bracket release. Drop its body on this worker.
                 let _cleanup = handles.perform(

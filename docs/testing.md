@@ -159,4 +159,5 @@ is safe. Run it locally after installing `cargo-audit` with:
 
 ```sh
 cargo audit --deny warnings
+cargo audit --deny warnings --file fuzz/Cargo.lock
 ```

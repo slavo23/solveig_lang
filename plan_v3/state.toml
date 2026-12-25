@@ -1,6 +1,5 @@
 schema = 1
-active_task = "HARDEN-008"
-last_completed = "HARDEN-007"
+last_completed = "HARDEN-008"
 
 [[tasks]]
 id = "WORKFLOW-001"
@@ -140,7 +139,7 @@ owner_gates = []
 [[tasks]]
 id = "HARDEN-008"
 title = "Production-readiness audit"
-status = "active"
+status = "completed"
 priority = 200
 authority = "autonomous"
 validation = "release-hardening"

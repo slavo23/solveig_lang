@@ -2,6 +2,7 @@
 //! Each table belongs to one blocking worker, so requests for one handle stay
 //! FIFO while separate workers can make progress on separate handles.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
@@ -18,10 +19,10 @@ const DEFAULT_BLOCK_SIZE: usize = 8 * 1024;
 pub(crate) const STDIN_HANDLE: HandleId = HandleId(0);
 pub(crate) const STDOUT_HANDLE: HandleId = HandleId(1);
 pub(crate) const STDERR_HANDLE: HandleId = HandleId(2);
-pub(crate) const FIRST_FILE_HANDLE: u32 = 3;
+pub(crate) const FIRST_FILE_HANDLE: u64 = 3;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct HandleId(pub(crate) u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct HandleId(pub(crate) u64);
 
 #[derive(Clone, Copy, Debug)]
 pub enum FileMode {
@@ -129,12 +130,6 @@ pub(crate) enum HandleFailure {
     HttpBodyTooLarge { maximum: usize },
 }
 
-enum HandleSlot {
-    Vacant,
-    Open(HostHandle),
-    Closed { label: String },
-}
-
 enum HostHandle {
     Input {
         label: String,
@@ -167,7 +162,7 @@ struct HostFile {
 }
 
 pub(crate) struct HandleTable {
-    slots: Vec<HandleSlot>,
+    handles: BTreeMap<HandleId, HostHandle>,
 }
 
 impl HandleTable {
@@ -177,54 +172,60 @@ impl HandleTable {
         body: ureq::Body,
         maximum: Option<usize>,
     ) {
-        *self.slot_mut(handle) = HandleSlot::Open(HostHandle::Http(HttpBody::new(body, maximum)));
+        if self
+            .handles
+            .insert(handle, HostHandle::Http(HttpBody::new(body, maximum)))
+            .is_some()
+        {
+            solveig_base::ice!("new HTTP body replaced a live handle")
+        }
     }
 
     pub(crate) fn for_worker(worker: usize, terminal_outputs: (bool, bool)) -> Self {
-        let mut slots = vec![HandleSlot::Vacant, HandleSlot::Vacant, HandleSlot::Vacant];
+        let mut handles = BTreeMap::new();
         match worker {
             0 => {
-                let Some(slot) = slots.get_mut(STDIN_HANDLE.0 as usize) else {
-                    solveig_base::ice!("stdin handle identity exceeded standard handle table")
-                };
-                *slot = HandleSlot::Open(HostHandle::Input {
-                    label: "stdin".to_string(),
-                    buffering: Buffering::Line,
-                });
+                handles.insert(
+                    STDIN_HANDLE,
+                    HostHandle::Input {
+                        label: "stdin".to_string(),
+                        buffering: Buffering::Line,
+                    },
+                );
             }
             1 => {
-                let Some(slot) = slots.get_mut(STDOUT_HANDLE.0 as usize) else {
-                    solveig_base::ice!("stdout handle identity exceeded standard handle table")
-                };
-                *slot = HandleSlot::Open(HostHandle::Output {
-                    label: "stdout".to_string(),
-                    stream: StandardOutput::Stdout,
-                    buffering: if terminal_outputs.0 {
-                        Buffering::Line
-                    } else {
-                        Buffering::Block(None)
+                handles.insert(
+                    STDOUT_HANDLE,
+                    HostHandle::Output {
+                        label: "stdout".to_string(),
+                        stream: StandardOutput::Stdout,
+                        buffering: if terminal_outputs.0 {
+                            Buffering::Line
+                        } else {
+                            Buffering::Block(None)
+                        },
+                        pending: Vec::new(),
                     },
-                    pending: Vec::new(),
-                });
+                );
             }
             2 => {
-                let Some(slot) = slots.get_mut(STDERR_HANDLE.0 as usize) else {
-                    solveig_base::ice!("stderr handle identity exceeded standard handle table")
-                };
-                *slot = HandleSlot::Open(HostHandle::Output {
-                    label: "stderr".to_string(),
-                    stream: StandardOutput::Stderr,
-                    buffering: if terminal_outputs.1 {
-                        Buffering::Line
-                    } else {
-                        Buffering::Block(None)
+                handles.insert(
+                    STDERR_HANDLE,
+                    HostHandle::Output {
+                        label: "stderr".to_string(),
+                        stream: StandardOutput::Stderr,
+                        buffering: if terminal_outputs.1 {
+                            Buffering::Line
+                        } else {
+                            Buffering::Block(None)
+                        },
+                        pending: Vec::new(),
                     },
-                    pending: Vec::new(),
-                });
+                );
             }
             _ => {}
         }
-        Self { slots }
+        Self { handles }
     }
 
     pub(crate) fn perform(
@@ -264,10 +265,8 @@ impl HandleTable {
         stdout: &mut (dyn Write + Send),
         stderr: &mut (dyn Write + Send),
     ) {
-        for slot in &mut self.slots {
-            if let HandleSlot::Open(host) = slot {
-                let _ignored_shutdown_error = flush_host(host, stdout, stderr);
-            }
+        for host in self.handles.values_mut() {
+            let _ignored_shutdown_error = flush_host(host, stdout, stderr);
         }
     }
 
@@ -290,14 +289,13 @@ impl HandleTable {
             read_cursor: 0,
             write_buffer: Vec::new(),
         };
-        let index = handle.0 as usize;
-        if self.slots.len() <= index {
-            self.slots.resize_with(index + 1, || HandleSlot::Vacant);
+        if self
+            .handles
+            .insert(handle, HostHandle::File(host))
+            .is_some()
+        {
+            solveig_base::ice!("new file replaced a live handle")
         }
-        let Some(slot) = self.slots.get_mut(index) else {
-            solveig_base::ice!("new file handle slot disappeared after table growth")
-        };
-        *slot = HandleSlot::Open(HostHandle::File(host));
         Ok(HandleOutput::Opened(handle))
     }
 
@@ -307,15 +305,12 @@ impl HandleTable {
         stdout: &mut (dyn Write + Send),
         stderr: &mut (dyn Write + Send),
     ) -> Result<HandleOutput, HandleFailure> {
-        let slot = self.slot_mut(handle);
-        let label = slot_label(slot, handle);
-        let result = match slot {
-            HandleSlot::Open(host) => flush_host(host, stdout, stderr),
-            HandleSlot::Closed { .. } | HandleSlot::Vacant => Err(closed_error(&label)),
-        };
-        *slot = HandleSlot::Closed {
-            label: label.clone(),
-        };
+        let label = self.handle_label(handle);
+        let result = self
+            .handles
+            .remove(&handle)
+            .ok_or_else(|| closed_error(&label))
+            .and_then(|mut host| flush_host(&mut host, stdout, stderr));
         result
             .map(|()| HandleOutput::Unit)
             .map_err(|source| HandleFailure::Close { label, source })
@@ -327,14 +322,13 @@ impl HandleTable {
         stdout: &mut (dyn Write + Send),
         stderr: &mut (dyn Write + Send),
     ) -> Result<HandleOutput, HandleFailure> {
-        let slot = self.slot_mut(handle);
-        let label = slot_label(slot, handle);
-        match slot {
-            HandleSlot::Open(host) => flush_host(host, stdout, stderr),
-            HandleSlot::Closed { .. } | HandleSlot::Vacant => Err(closed_error(&label)),
-        }
-        .map(|()| HandleOutput::Unit)
-        .map_err(|source| HandleFailure::Flush { label, source })
+        let label = self.handle_label(handle);
+        self.handles
+            .get_mut(&handle)
+            .ok_or_else(|| closed_error(&label))
+            .and_then(|host| flush_host(host, stdout, stderr))
+            .map(|()| HandleOutput::Unit)
+            .map_err(|source| HandleFailure::Flush { label, source })
     }
 
     fn get_line(
@@ -342,14 +336,13 @@ impl HandleTable {
         handle: HandleId,
         stdin: &mut (dyn BufRead + Send),
     ) -> Result<HandleOutput, HandleFailure> {
-        let slot = self.slot_mut(handle);
-        let label = slot_label(slot, handle);
-        let result = match slot {
-            HandleSlot::Open(HostHandle::Input { .. }) => read_standard_line(stdin),
-            HandleSlot::Open(HostHandle::File(file)) => file.read_line(),
-            HandleSlot::Open(HostHandle::Http(_)) => Err(http_bytes_only()),
-            HandleSlot::Open(HostHandle::Output { .. }) => Err(not_readable_error()),
-            HandleSlot::Closed { .. } | HandleSlot::Vacant => Err(closed_error(&label)),
+        let label = self.handle_label(handle);
+        let result = match self.handles.get_mut(&handle) {
+            Some(HostHandle::Input { .. }) => read_standard_line(stdin),
+            Some(HostHandle::File(file)) => file.read_line(),
+            Some(HostHandle::Http(_)) => Err(http_bytes_only()),
+            Some(HostHandle::Output { .. }) => Err(not_readable_error()),
+            None => Err(closed_error(&label)),
         };
         result
             .map(HandleOutput::Text)
@@ -361,14 +354,13 @@ impl HandleTable {
         handle: HandleId,
         stdin: &mut (dyn BufRead + Send),
     ) -> Result<HandleOutput, HandleFailure> {
-        let slot = self.slot_mut(handle);
-        let label = slot_label(slot, handle);
-        let result = match slot {
-            HandleSlot::Open(HostHandle::Input { .. }) => read_standard_contents(stdin),
-            HandleSlot::Open(HostHandle::File(file)) => file.read_contents(),
-            HandleSlot::Open(HostHandle::Http(_)) => Err(http_bytes_only()),
-            HandleSlot::Open(HostHandle::Output { .. }) => Err(not_readable_error()),
-            HandleSlot::Closed { .. } | HandleSlot::Vacant => Err(closed_error(&label)),
+        let label = self.handle_label(handle);
+        let result = match self.handles.get_mut(&handle) {
+            Some(HostHandle::Input { .. }) => read_standard_contents(stdin),
+            Some(HostHandle::File(file)) => file.read_contents(),
+            Some(HostHandle::Http(_)) => Err(http_bytes_only()),
+            Some(HostHandle::Output { .. }) => Err(not_readable_error()),
+            None => Err(closed_error(&label)),
         };
         result
             .map(HandleOutput::Text)
@@ -381,16 +373,15 @@ impl HandleTable {
         maximum: i64,
         stdin: &mut (dyn BufRead + Send),
     ) -> Result<HandleOutput, HandleFailure> {
-        let slot = self.slot_mut(handle);
-        let label = slot_label(slot, handle);
-        let result = match slot {
-            HandleSlot::Open(HostHandle::Input { .. }) => read_standard_bytes(stdin, maximum),
-            HandleSlot::Open(HostHandle::File(file)) => file.read_bytes(maximum),
-            HandleSlot::Open(HostHandle::Http(body)) => {
+        let label = self.handle_label(handle);
+        let result = match self.handles.get_mut(&handle) {
+            Some(HostHandle::Input { .. }) => read_standard_bytes(stdin, maximum),
+            Some(HostHandle::File(file)) => file.read_bytes(maximum),
+            Some(HostHandle::Http(body)) => {
                 return body.read_http_chunk(maximum).map(HandleOutput::Bytes);
             }
-            HandleSlot::Open(HostHandle::Output { .. }) => Err(not_readable_error()),
-            HandleSlot::Closed { .. } | HandleSlot::Vacant => Err(closed_error(&label)),
+            Some(HostHandle::Output { .. }) => Err(not_readable_error()),
+            None => Err(closed_error(&label)),
         };
         result
             .map(HandleOutput::Bytes)
@@ -404,20 +395,17 @@ impl HandleTable {
         stdout: &mut (dyn Write + Send),
         stderr: &mut (dyn Write + Send),
     ) -> Result<HandleOutput, HandleFailure> {
-        let slot = self.slot_mut(handle);
-        let label = slot_label(slot, handle);
-        let result = match slot {
-            HandleSlot::Open(HostHandle::Output {
+        let label = self.handle_label(handle);
+        let result = match self.handles.get_mut(&handle) {
+            Some(HostHandle::Output {
                 stream,
                 buffering,
                 pending,
                 ..
             }) => write_standard(*stream, *buffering, pending, bytes, stdout, stderr),
-            HandleSlot::Open(HostHandle::File(file)) => file.write(bytes),
-            HandleSlot::Open(HostHandle::Input { .. } | HostHandle::Http(_)) => {
-                Err(not_writable_error())
-            }
-            HandleSlot::Closed { .. } | HandleSlot::Vacant => Err(closed_error(&label)),
+            Some(HostHandle::File(file)) => file.write(bytes),
+            Some(HostHandle::Input { .. } | HostHandle::Http(_)) => Err(not_writable_error()),
+            None => Err(closed_error(&label)),
         };
         result
             .map(|()| HandleOutput::Unit)
@@ -429,14 +417,13 @@ impl HandleTable {
         handle: HandleId,
         stdin: &mut (dyn BufRead + Send),
     ) -> Result<HandleOutput, HandleFailure> {
-        let slot = self.slot_mut(handle);
-        let label = slot_label(slot, handle);
-        let result = match slot {
-            HandleSlot::Open(HostHandle::Input { .. }) => standard_is_eof(stdin),
-            HandleSlot::Open(HostHandle::File(file)) => file.is_eof(),
-            HandleSlot::Open(HostHandle::Http(_)) => Err(http_bytes_only()),
-            HandleSlot::Open(HostHandle::Output { .. }) => Err(not_readable_error()),
-            HandleSlot::Closed { .. } | HandleSlot::Vacant => Err(closed_error(&label)),
+        let label = self.handle_label(handle);
+        let result = match self.handles.get_mut(&handle) {
+            Some(HostHandle::Input { .. }) => standard_is_eof(stdin),
+            Some(HostHandle::File(file)) => file.is_eof(),
+            Some(HostHandle::Http(_)) => Err(http_bytes_only()),
+            Some(HostHandle::Output { .. }) => Err(not_readable_error()),
+            None => Err(closed_error(&label)),
         };
         result
             .map(HandleOutput::Bool)
@@ -450,50 +437,40 @@ impl HandleTable {
         stdout: &mut (dyn Write + Send),
         stderr: &mut (dyn Write + Send),
     ) -> Result<HandleOutput, HandleFailure> {
-        let slot = self.slot_mut(handle);
-        let label = slot_label(slot, handle);
-        let result = buffering.capacity().and_then(|_| match slot {
-            HandleSlot::Open(host) => {
-                flush_host(host, stdout, stderr)?;
-                match host {
-                    HostHandle::Input {
-                        buffering: current, ..
+        let label = self.handle_label(handle);
+        let result = buffering
+            .capacity()
+            .and_then(|_| match self.handles.get_mut(&handle) {
+                Some(host) => {
+                    flush_host(host, stdout, stderr)?;
+                    match host {
+                        HostHandle::Input {
+                            buffering: current, ..
+                        }
+                        | HostHandle::Output {
+                            buffering: current, ..
+                        } => *current = buffering,
+                        HostHandle::File(file) => file.set_buffering(buffering)?,
+                        HostHandle::Http(_) => return Err(http_bytes_only()),
                     }
-                    | HostHandle::Output {
-                        buffering: current, ..
-                    } => *current = buffering,
-                    HostHandle::File(file) => file.set_buffering(buffering)?,
-                    HostHandle::Http(_) => return Err(http_bytes_only()),
+                    Ok(())
                 }
-                Ok(())
-            }
-            HandleSlot::Closed { .. } | HandleSlot::Vacant => Err(closed_error(&label)),
-        });
+                None => Err(closed_error(&label)),
+            });
         result
             .map(|()| HandleOutput::Unit)
             .map_err(|source| HandleFailure::SetBuffering { label, source })
     }
 
-    fn slot_mut(&mut self, handle: HandleId) -> &mut HandleSlot {
-        let index = handle.0 as usize;
-        if self.slots.len() <= index {
-            self.slots.resize_with(index + 1, || HandleSlot::Vacant);
+    fn handle_label(&self, handle: HandleId) -> String {
+        match self.handles.get(&handle) {
+            Some(HostHandle::Input { label, .. } | HostHandle::Output { label, .. }) => {
+                label.clone()
+            }
+            Some(HostHandle::File(file)) => file.path.display().to_string(),
+            Some(HostHandle::Http(_)) => "HTTP response body".to_string(),
+            None => format!("handle {}", handle.0),
         }
-        let Some(slot) = self.slots.get_mut(index) else {
-            solveig_base::ice!("handle slot disappeared after table growth")
-        };
-        slot
-    }
-}
-
-fn slot_label(slot: &HandleSlot, handle: HandleId) -> String {
-    match slot {
-        HandleSlot::Open(HostHandle::Input { label, .. })
-        | HandleSlot::Open(HostHandle::Output { label, .. })
-        | HandleSlot::Closed { label } => label.clone(),
-        HandleSlot::Open(HostHandle::File(file)) => file.path.display().to_string(),
-        HandleSlot::Open(HostHandle::Http(_)) => "HTTP response body".to_string(),
-        HandleSlot::Vacant => format!("handle {}", handle.0),
     }
 }
 
@@ -603,4 +580,63 @@ fn not_readable_error() -> io::Error {
 
 fn not_writable_error() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "handle is not writable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn closed_handles_release_all_table_metadata() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("test clock should follow the Unix epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "solveig-handle-lifecycle-{}-{unique}",
+            std::process::id()
+        ));
+        let mut handles = HandleTable::for_worker(3, (false, false));
+        let mut stdin = io::empty();
+        let mut stdout = io::sink();
+        let mut stderr = io::sink();
+
+        for raw in FIRST_FILE_HANDLE..FIRST_FILE_HANDLE + 256 {
+            let handle = HandleId(raw);
+            handles
+                .perform(
+                    HandleRequest::OpenFile {
+                        handle,
+                        path: path.clone(),
+                        mode: FileMode::Write,
+                    },
+                    &mut stdin,
+                    &mut stdout,
+                    &mut stderr,
+                )
+                .unwrap_or_else(|_| panic!("test file handle {raw} should open"));
+            handles
+                .perform(
+                    HandleRequest::Close(handle),
+                    &mut stdin,
+                    &mut stdout,
+                    &mut stderr,
+                )
+                .unwrap_or_else(|_| panic!("test file handle {raw} should close"));
+            assert!(handles.handles.is_empty());
+        }
+
+        let stale = HandleId(FIRST_FILE_HANDLE);
+        assert!(matches!(
+            handles.perform(
+                HandleRequest::Flush(stale),
+                &mut stdin,
+                &mut stdout,
+                &mut stderr,
+            ),
+            Err(HandleFailure::Flush { .. })
+        ));
+        std::fs::remove_file(path).expect("test file should be removable after close");
+    }
 }

@@ -272,10 +272,9 @@ panic.
 - Add `const { assert!(size_of::<Value>() <= 16) }`-style size assertions on
   `Value` and `Instr`. A silent size regression on a VM's hot type is a real
   performance loss.
-- `unsafe` is confined to `solveig-vm`, needs a `// SAFETY:` proof and a
-  measured justification in DECISIONS.md. The `debug_assert`-guarded
-  `get_unchecked` in `Heap::get` is the accepted ceiling. No new `unsafe` for
-  concurrency.
+- The production tree currently contains no `unsafe`. Introducing any requires
+  a `// SAFETY:` proof, a measured justification in a new decision, and a
+  mechanical regression for the invariant. No `unsafe` for concurrency.
 - Optimise only with a benchmark or profile. Phase O's O1 numbers are the
   reference.
 
@@ -380,8 +379,7 @@ Notes on living with this config:
 - **`indexing_slicing` will fire a lot** on arena and stack access. The fix is
   not blanket suppression: give arenas typed accessors that bounds-check once
   and `ice!` on failure (`tree.node(id)` already does this), and use `.get()`
-  plus a real error elsewhere. The VM's `debug_assert`-guarded `get_unchecked`
-  keeps its documented `#[expect]`.
+  plus a real error elsewhere. The VM follows the same checked-access rule.
 - **`expect_used` is deliberately NOT enabled.** The `ice!` message already
   documents the invariant, and enabling it would duplicate that rationale in an
   `#[expect]` at every site.

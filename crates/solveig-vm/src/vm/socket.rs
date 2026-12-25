@@ -6,7 +6,7 @@ use super::io_worker::{IoCompletion, IoFailure, IoResult, TlsFailure};
 use super::*;
 use mio::net::{TcpListener, TcpStream, UdpSocket};
 use mio::{Events, Interest, Poll, Token, Waker};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::mpsc;
 use std::thread;
@@ -151,7 +151,8 @@ struct SocketLoop {
     events: Events,
     commands: mpsc::Receiver<SocketCommand>,
     completions: mpsc::Sender<IoCompletion>,
-    sockets: Vec<Option<SocketEntry>>,
+    sockets: BTreeMap<SocketId, SocketEntry>,
+    next_socket: u64,
 }
 
 impl SocketLoop {
@@ -165,7 +166,8 @@ impl SocketLoop {
             events: Events::with_capacity(EVENT_CAPACITY),
             commands,
             completions,
-            sockets: Vec::new(),
+            sockets: BTreeMap::new(),
+            next_socket: 0,
         }
     }
 
@@ -241,7 +243,17 @@ impl SocketLoop {
                 return;
             }
         };
-        let socket_id = self.next_socket_id();
+        let Some(socket_id) = self.next_socket_id() else {
+            self.complete(
+                id,
+                IoResult::Failed(IoFailure::Connect {
+                    host,
+                    port,
+                    source: socket_identity_exhausted(),
+                }),
+            );
+            return;
+        };
         if let Err(source) =
             self.poll
                 .registry()
@@ -325,7 +337,16 @@ impl SocketLoop {
                 return;
             }
         };
-        let socket_id = self.next_socket_id();
+        let Some(socket_id) = self.next_socket_id() else {
+            self.complete(
+                id,
+                IoResult::Failed(IoFailure::Listen {
+                    port,
+                    source: socket_identity_exhausted(),
+                }),
+            );
+            return;
+        };
         self.insert_socket(
             socket_id,
             SocketEntry::Listener {
@@ -452,7 +473,16 @@ impl SocketLoop {
                 return;
             }
         };
-        let socket_id = self.next_socket_id();
+        let Some(socket_id) = self.next_socket_id() else {
+            self.complete(
+                id,
+                IoResult::Failed(IoFailure::BindUdp {
+                    port,
+                    source: socket_identity_exhausted(),
+                }),
+            );
+            return;
+        };
         self.insert_socket(
             socket_id,
             SocketEntry::Datagram {
@@ -576,11 +606,8 @@ impl SocketLoop {
     }
 
     fn cancel(&mut self, id: RequestId) {
-        for index in 0..self.sockets.len() {
-            let Ok(raw) = u32::try_from(index) else {
-                solveig_base::ice!("socket table index no longer fits SocketId")
-            };
-            let socket_id = SocketId(raw);
+        let socket_ids = self.sockets.keys().copied().collect::<Vec<_>>();
+        for socket_id in socket_ids {
             let Some(mut entry) = self.take_socket(socket_id) else {
                 continue;
             };
@@ -752,7 +779,13 @@ impl SocketLoop {
             self.fail_entry(entry, "socket connection failed");
         }
         for (id, stream) in accepted {
-            let accepted_id = self.next_socket_id();
+            let Some(accepted_id) = self.next_socket_id() else {
+                results.push((
+                    id,
+                    IoResult::Failed(IoFailure::Accept(socket_identity_exhausted())),
+                ));
+                continue;
+            };
             self.insert_socket(
                 accepted_id,
                 SocketEntry::Stream {
@@ -776,11 +809,7 @@ impl SocketLoop {
 
     fn refresh(&mut self, socket_id: SocketId) {
         let registry = self.poll.registry();
-        let Some(entry) = self
-            .sockets
-            .get_mut(socket_id.0 as usize)
-            .and_then(Option::as_mut)
-        else {
+        let Some(entry) = self.sockets.get_mut(&socket_id) else {
             return;
         };
         if let Err(error) = entry.refresh(registry, socket_token(socket_id)) {
@@ -834,7 +863,7 @@ impl SocketLoop {
 
     fn fail_all(&mut self, message: &str) {
         let entries = std::mem::take(&mut self.sockets);
-        for entry in entries.into_iter().flatten() {
+        for entry in entries.into_values() {
             self.fail_entry(entry, message);
         }
     }
@@ -843,35 +872,36 @@ impl SocketLoop {
         self.completions.send(IoCompletion { id, result }).is_ok()
     }
 
-    fn next_socket_id(&self) -> SocketId {
-        let raw = u32::try_from(self.sockets.len())
-            .unwrap_or_else(|_| solveig_base::ice!("socket table exhausted"));
-        SocketId(raw)
+    fn next_socket_id(&mut self) -> Option<SocketId> {
+        let id = SocketId(self.next_socket);
+        let _token = usize::try_from(id.0).ok()?.checked_add(1)?;
+        self.next_socket = self.next_socket.checked_add(1)?;
+        Some(id)
     }
 
     fn insert_socket(&mut self, id: SocketId, entry: SocketEntry) {
-        if id.0 as usize != self.sockets.len() {
-            solveig_base::ice!("socket ids must be allocated monotonically")
+        if self.sockets.insert(id, entry).is_some() {
+            solveig_base::ice!("new socket replaced a live identity")
         }
-        self.sockets.push(Some(entry));
     }
 
     fn socket_mut(&mut self, id: SocketId) -> Option<&mut SocketEntry> {
-        self.sockets.get_mut(id.0 as usize)?.as_mut()
+        self.sockets.get_mut(&id)
     }
 
     fn take_socket(&mut self, id: SocketId) -> Option<SocketEntry> {
-        self.sockets.get_mut(id.0 as usize)?.take()
+        self.sockets.remove(&id)
     }
 
     fn put_socket(&mut self, id: SocketId, entry: SocketEntry) {
-        let Some(slot) = self.sockets.get_mut(id.0 as usize) else {
-            solveig_base::ice!("returned socket id was outside the side table")
-        };
-        if slot.replace(entry).is_some() {
+        if self.sockets.insert(id, entry).is_some() {
             solveig_base::ice!("returned socket replaced a live side-table entry")
         }
     }
+}
+
+fn socket_identity_exhausted() -> io::Error {
+    io::Error::other("socket identity space exhausted")
 }
 
 fn record_tls_failure(
@@ -889,4 +919,42 @@ fn record_tls_failure(
         writes.remove(index);
     }
     results.push((id, IoResult::Failed(IoFailure::Tls(failure.failure))));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_sockets_release_all_table_metadata_without_aliasing() {
+        let poll = Poll::new().expect("test poll should start");
+        let (_command_tx, command_rx) = mpsc::channel();
+        let (completion_tx, _completion_rx) = mpsc::channel();
+        let mut sockets = SocketLoop::new(poll, command_rx, completion_tx);
+        let first = sockets.next_socket_id().expect("first socket identity");
+
+        for expected in 0..256 {
+            let id = if expected == 0 {
+                first
+            } else {
+                sockets.next_socket_id().expect("socket identity")
+            };
+            let socket = UdpSocket::bind(loopback_address(0).expect("loopback address"))
+                .expect("test datagram socket should bind");
+            sockets.insert_socket(
+                id,
+                SocketEntry::Datagram {
+                    socket,
+                    reads: VecDeque::new(),
+                    writes: VecDeque::new(),
+                    registered: false,
+                },
+            );
+            assert!(sockets.take_socket(id).is_some());
+            assert!(sockets.sockets.is_empty());
+        }
+
+        assert!(sockets.take_socket(first).is_none());
+        assert_eq!(sockets.next_socket, 256);
+    }
 }

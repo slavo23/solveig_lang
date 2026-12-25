@@ -9973,3 +9973,55 @@ panic/unsafe, liveness, resource, dependency, adversarial, and documentation
 audits across the fully hardened tree; close each finding or record an explicit
 supported boundary, then produce the residual-risk and release-readiness
 report.
+
+### 2026-12-25 — HARDEN-008 PRODUCTION-READINESS AUDIT DONE
+
+Did: Re-audited the compiler, VM, host runtime, IDE, workflow, dependency
+graphs, public documentation, and every HARDEN-001 through HARDEN-007 result.
+The production Rust tree contains no executable `unsafe`, unchecked access,
+transmute, or mutable static. The remaining panic boundary is the centralized
+internal-compiler-error path; the LSP catches compiler panics, poisons that
+workspace, and rebuilds before accepting later work. Stale planning and
+benchmark descriptions of a removed unchecked heap fetch are corrected.
+
+Closed two retained-state findings. Host `HandleId`, `SocketId`, and
+`ChildProcessId` values are monotonic `u64` identities separated from
+live-only `BTreeMap` storage, so closing a resource releases its paths, routes,
+entries, upload controls, and child metadata without allowing stale-id aliasing.
+Opening and closing requests now have explicit rollback: failed opens release
+their routes, while cancellation closes newly acquired file or HTTP resources
+before their result can be abandoned. A closed handle still reaches the normal
+typed `IOError` path through a metadata-free deterministic worker fallback.
+Churn, stale-identity, rollback, cancellation, and scoped-child regressions
+make those guarantees permanent. LSP workspaces now rebuild after 32,768
+interned symbols and reapply current overlays, bounding symbols retained only
+by superseded edits while preserving the existing one-lane, latest-revision
+compiler model.
+
+Updated the production and independent fuzz dependency graphs to non-advisory,
+non-yanked selections. The 2026-12-24 RustSec database at
+`33414a2a2e25a68505e69d6961660fe410126d90` reports no advisory in the
+260-package production graph or 161-package fuzz graph. Pull-request CI now
+audits both lockfiles. The dedicated adversarial tier passes all four committed
+fuzz-corpus tests and all three deterministic VM models normally and under GC
+stress. Scheduled Linux/nightly libFuzzer, AddressSanitizer, and Miri campaigns
+remain an explicit platform/toolchain boundary rather than a local stable-
+toolchain prerequisite.
+
+Evidence: the fingerprint-bound `release-hardening` profile in
+`plan_v3/evidence/HARDEN-008.toml` passes the authoritative complete repository
+gate, the stress gate including VM GC and LSP retained-state endurance, Rust
+formatting, repository-wide all-target/all-feature Clippy with warnings denied,
+and `git diff --check`. The formerly failing `handles_streaming` golden is
+covered by the final complete gate. No `.snap.new` remains. Benchmarks were not
+run because the audit makes no performance claim. No commit was made.
+
+Architecture/registry/library audit: Decision #185 records the stable identity,
+live-only host-resource storage, request rollback, LSP interner rebuild, panic
+boundary, and residual support contract. ARCHITECTURE, TYPE_REGISTRY,
+LIBRARIES, HTTP design, VM/IO/concurrency/LSP/testing docs, and the release-
+readiness report match the implementation. No duplicate scheduler, timer,
+global generator, mutable global state, or unnecessary dependency was added.
+
+Next: no dependency-ready hardening task remains. Run the workflow finish step;
+then owner selection is required for a new task or release decision.

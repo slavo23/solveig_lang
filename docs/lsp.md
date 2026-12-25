@@ -123,6 +123,22 @@ modules, dependencies, and package-qualified imports are unambiguous.
 When a file changes in the editor, the server analyzes the in-memory text. You
 do not have to save before diagnostics, hover, or completion update.
 
+## Responsiveness and retained state
+
+Compilation runs in one bounded worker lane, never on the protocol loop. A new
+document revision cancels an obsolete check at the next compiler-owned phase or
+module boundary. Hover and other read requests continue to use the last
+completed immutable snapshot while that happens, and only the latest revision
+may publish diagnostics.
+
+Incremental compiler state normally survives edits. After a workspace session
+has interned more than 32,768 distinct symbols, the server rebuilds that
+workspace before the next check and reapplies every current in-memory overlay. This releases
+identifiers that appeared only in superseded edits without changing source
+ownership or requiring a save. A currently open project may itself contain more
+than 32,768 symbols; it remains valid, but the server will choose a fresh check
+over retaining that oversized interner into another revision.
+
 ## Library source and edit ownership
 
 Path dependencies, Prelude, and standard-library source are available for

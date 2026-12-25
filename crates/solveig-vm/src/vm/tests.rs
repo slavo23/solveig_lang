@@ -1145,6 +1145,7 @@ fn interruption_terminates_and_reaps_a_live_scoped_child_process() {
             Some((request, owner, io_worker::IoResult::Unit))
                 if request == close && owner == killer
         ));
+        assert!(!runtime.io.has_live_streaming_processes());
     });
 
     std::fs::remove_dir_all(&marker_root)

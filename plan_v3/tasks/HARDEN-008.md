@@ -15,9 +15,9 @@ finding or recording an explicit supported boundary.
 
 ## Acceptance criteria
 
-- [ ] Original audit reproducers are fixed and permanently tested.
-- [ ] Every unsafe block has a reviewed, mechanically protected invariant.
-- [ ] Shutdown and resource guarantees are documented and tested.
-- [ ] Dependency advisories and fuzz campaigns have current evidence.
-- [ ] No stale snapshots or planning contradictions remain.
-- [ ] The `release-hardening` profile passes.
+- [x] Original audit reproducers are fixed and permanently tested.
+- [x] Every unsafe block has a reviewed, mechanically protected invariant.
+- [x] Shutdown and resource guarantees are documented and tested.
+- [x] Dependency advisories and fuzz campaigns have current evidence.
+- [x] No stale snapshots or planning contradictions remain.
+- [x] The `release-hardening` profile passes.

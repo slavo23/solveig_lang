@@ -7,7 +7,7 @@ use super::*;
 use crate::handle::{
     FIRST_FILE_HANDLE, FileMode, HandleFailure, HandleId, HandleOutput, HandleRequest, HandleTable,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Cursor, Read, Write};
 use std::net::ToSocketAddrs;
@@ -63,6 +63,8 @@ struct RequestSlot {
     owner: Option<RequestOwner>,
     worker: Option<usize>,
     cancellation: Option<IoCancellation>,
+    opening_handle: Option<HandleId>,
+    closing_handle: Option<HandleId>,
     closing_process: Option<StreamingProcess>,
     closing_http_upload: Option<StreamingHttpUpload>,
 }
@@ -85,11 +87,13 @@ pub(super) struct IoSubsystem {
     completion_tx: mpsc::Sender<IoCompletion>,
     shutdowns: mpsc::Receiver<usize>,
     requests: Vec<RequestSlot>,
-    streaming_processes: Vec<Option<StreamingProcess>>,
-    streaming_http_uploads: Vec<Option<StreamingHttpUpload>>,
+    streaming_processes: BTreeMap<ChildProcessId, StreamingProcess>,
+    streaming_http_uploads: BTreeMap<HandleId, StreamingHttpUpload>,
     free_requests: Vec<u32>,
     next_worker: usize,
-    handle_workers: Vec<Option<usize>>,
+    handle_workers: BTreeMap<HandleId, usize>,
+    next_child_process: u64,
+    next_handle: u64,
     args: Vec<String>,
     cwd: PathBuf,
     environment: std::collections::BTreeMap<String, String>,
@@ -107,11 +111,13 @@ impl IoSubsystem {
             completion_tx,
             shutdowns,
             requests: Vec::new(),
-            streaming_processes: Vec::new(),
-            streaming_http_uploads: (0..FIRST_FILE_HANDLE).map(|_| None).collect(),
+            streaming_processes: BTreeMap::new(),
+            streaming_http_uploads: BTreeMap::new(),
             free_requests: Vec::new(),
             next_worker: 0,
-            handle_workers: vec![None; FIRST_FILE_HANDLE as usize],
+            handle_workers: BTreeMap::new(),
+            next_child_process: 0,
+            next_handle: FIRST_FILE_HANDLE,
             args: Vec::new(),
             cwd: PathBuf::new(),
             environment: std::collections::BTreeMap::new(),
@@ -200,11 +206,17 @@ impl IoSubsystem {
             completion_tx,
             shutdowns,
             requests: Vec::new(),
-            streaming_processes: Vec::new(),
-            streaming_http_uploads: (0..FIRST_FILE_HANDLE).map(|_| None).collect(),
+            streaming_processes: BTreeMap::new(),
+            streaming_http_uploads: BTreeMap::new(),
             free_requests: Vec::new(),
             next_worker: 0,
-            handle_workers: vec![Some(INPUT_WORKER), Some(STDOUT_WORKER), Some(STDERR_WORKER)],
+            handle_workers: BTreeMap::from([
+                (HandleId(0), INPUT_WORKER),
+                (HandleId(1), STDOUT_WORKER),
+                (HandleId(2), STDERR_WORKER),
+            ]),
+            next_child_process: 0,
+            next_handle: FIRST_FILE_HANDLE,
             args: args.to_vec(),
             cwd,
             environment: std::env::vars_os()
@@ -228,6 +240,17 @@ impl IoSubsystem {
                 "IO request issued without an active worker pool".to_string(),
             ));
         }
+        let opening_handle = match &request {
+            IoRequest::Handle(HandleRequest::OpenFile { handle, .. })
+            | IoRequest::OpenHttp { handle, .. }
+            | IoRequest::StartHttpUpload { handle, .. } => Some(*handle),
+            _ => None,
+        };
+        let closing_handle = match &request {
+            IoRequest::Handle(HandleRequest::Close(handle))
+            | IoRequest::CloseHttpUpload(handle) => Some(*handle),
+            _ => None,
+        };
         let worker_index = match &request {
             IoRequest::ReadLine => INPUT_WORKER,
             IoRequest::Print(_)
@@ -244,23 +267,26 @@ impl IoSubsystem {
             | IoRequest::StartHttpUpload { .. }
             | IoRequest::ContinueHttpUpload { .. }
             | IoRequest::CloseHttpUpload(_) => STDOUT_WORKER,
+            IoRequest::Handle(HandleRequest::OpenFile { handle, .. }) => self
+                .handle_workers
+                .get(handle)
+                .copied()
+                .expect("ICE: reserved file handle has a worker"),
             IoRequest::Handle(request) => {
                 let handle = request.handle();
                 if self.streaming_http_upload(handle).is_ok() {
                     0
                 } else {
                     self.handle_workers
-                        .get(handle.0 as usize)
-                        .and_then(|worker| *worker)
-                        .ok_or_else(|| {
-                            RuntimeError::builtin(format!("unknown Handle identity {}", handle.0))
-                        })?
+                        .get(&handle)
+                        .copied()
+                        .unwrap_or_else(|| stale_handle_worker(handle))
                 }
             }
             IoRequest::OpenHttp { handle, .. } => self
                 .handle_workers
-                .get(handle.0 as usize)
-                .and_then(|worker| *worker)
+                .get(handle)
+                .copied()
                 .expect("ICE: reserved HTTP handle has a worker"),
             IoRequest::ReadFile { .. }
             | IoRequest::ReadFileBytes { .. }
@@ -292,12 +318,17 @@ impl IoSubsystem {
             if slot.cancellation.is_some() {
                 solveig_base::ice!("free IO request retained process cancellation state");
             }
+            if slot.opening_handle.is_some() || slot.closing_handle.is_some() {
+                solveig_base::ice!("free IO request retained a handle lifecycle transition");
+            }
             if slot.closing_process.is_some() {
                 solveig_base::ice!("free IO request retained a closing process");
             }
             if slot.closing_http_upload.is_some() {
                 solveig_base::ice!("free IO request retained a closing HTTP upload");
             }
+            slot.opening_handle = opening_handle;
+            slot.closing_handle = closing_handle;
             RequestId(raw)
         } else {
             let raw = u32::try_from(self.requests.len()).map_err(|_too_many_requests| {
@@ -307,6 +338,8 @@ impl IoSubsystem {
                 owner: Some(RequestOwner::Process(process)),
                 worker: None,
                 cancellation: None,
+                opening_handle,
+                closing_handle,
                 closing_process: None,
                 closing_http_upload: None,
             });
@@ -424,34 +457,16 @@ impl IoSubsystem {
             }
             IoRequest::CloseProcess(process) => self.issue_close_process(id, process),
             IoRequest::StartHttpUpload { handle, request } => {
-                let resource =
-                    streaming_http_upload::start(handle, request, id, self.completion_tx.clone())
-                        .map_err(|error| {
-                        RuntimeError::builtin(format!("failed to start HTTP upload: {error}"))
-                    })?;
-                let Some(slot) = self.streaming_http_uploads.get_mut(handle.0 as usize) else {
-                    solveig_base::ice!("reserved HTTP upload handle vanished")
-                };
-                *slot = Some(resource);
-                self.track_http_upload_cancellation(id, handle);
-                Ok(())
+                self.issue_start_http_upload_resource(id, handle, request)
             }
             IoRequest::ContinueHttpUpload { handle, bytes } => {
-                self.streaming_http_upload(handle)?
-                    .supply(id, bytes)
-                    .map_err(|error| streaming_http_upload_issue_error(&error))?;
-                self.track_http_upload_cancellation(id, handle);
-                Ok(())
+                self.issue_continue_http_upload_resource(id, handle, bytes)
             }
             IoRequest::CloseHttpUpload(handle) => self.issue_close_http_upload_resource(id, handle),
             IoRequest::Handle(HandleRequest::GetBytes { handle, maximum })
                 if self.streaming_http_upload(handle).is_ok() =>
             {
-                self.streaming_http_upload(handle)?
-                    .read(id, maximum)
-                    .map_err(|error| streaming_http_upload_issue_error(&error))?;
-                self.track_http_upload_cancellation(id, handle);
-                Ok(())
+                self.issue_read_http_upload_resource(id, handle, maximum)
             }
             request => {
                 let Some(slot) = self.requests.get_mut(id.0 as usize) else {
@@ -470,17 +485,24 @@ impl IoSubsystem {
         };
 
         if let Err(error) = issued {
-            let Some(slot) = self.requests.get_mut(id.0 as usize) else {
-                solveig_base::ice!("failed IO request vanished from the request table");
+            let opening_handle = {
+                let Some(slot) = self.requests.get_mut(id.0 as usize) else {
+                    solveig_base::ice!("failed IO request vanished from the request table");
+                };
+                slot.owner = None;
+                slot.worker = None;
+                slot.cancellation = None;
+                slot.closing_handle = None;
+                if let Some(process) = slot.closing_process.take() {
+                    process.shutdown_and_join();
+                }
+                if let Some(upload) = slot.closing_http_upload.take() {
+                    upload.shutdown_and_join();
+                }
+                slot.opening_handle.take()
             };
-            slot.owner = None;
-            slot.worker = None;
-            slot.cancellation = None;
-            if let Some(process) = slot.closing_process.take() {
-                process.shutdown_and_join();
-            }
-            if let Some(upload) = slot.closing_http_upload.take() {
-                upload.shutdown_and_join();
+            if let Some(handle) = opening_handle {
+                self.release_opening_handle(handle);
             }
             self.free_requests.push(id.0);
             return Err(error);
@@ -505,10 +527,7 @@ impl IoSubsystem {
         request: RequestId,
         process: ChildProcessId,
     ) -> Result<(), RuntimeError> {
-        let Some(slot) = self.streaming_processes.get_mut(process.0 as usize) else {
-            return Err(unknown_streaming_process(process));
-        };
-        let Some(resource) = slot.take() else {
+        let Some(resource) = self.streaming_processes.remove(&process) else {
             return Err(unknown_streaming_process(process));
         };
         if let Err(error) = resource.close(request) {
@@ -536,16 +555,61 @@ impl IoSubsystem {
         slot.cancellation = Some(IoCancellation::StreamingHttpUpload(handle));
     }
 
+    fn issue_start_http_upload_resource(
+        &mut self,
+        request_id: RequestId,
+        handle: HandleId,
+        request: HttpRequest,
+    ) -> Result<(), RuntimeError> {
+        let resource =
+            streaming_http_upload::start(handle, request, request_id, self.completion_tx.clone())
+                .map_err(|error| {
+                RuntimeError::builtin(format!("failed to start HTTP upload: {error}"))
+            })?;
+        if self
+            .streaming_http_uploads
+            .insert(handle, resource)
+            .is_some()
+        {
+            solveig_base::ice!("new HTTP upload replaced a live handle")
+        }
+        self.track_http_upload_cancellation(request_id, handle);
+        Ok(())
+    }
+
+    fn issue_continue_http_upload_resource(
+        &mut self,
+        request_id: RequestId,
+        handle: HandleId,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<(), RuntimeError> {
+        self.streaming_http_upload(handle)?
+            .supply(request_id, bytes)
+            .map_err(|error| streaming_http_upload_issue_error(&error))?;
+        self.track_http_upload_cancellation(request_id, handle);
+        Ok(())
+    }
+
+    fn issue_read_http_upload_resource(
+        &mut self,
+        request_id: RequestId,
+        handle: HandleId,
+        maximum: i64,
+    ) -> Result<(), RuntimeError> {
+        self.streaming_http_upload(handle)?
+            .read(request_id, maximum)
+            .map_err(|error| streaming_http_upload_issue_error(&error))?;
+        self.track_http_upload_cancellation(request_id, handle);
+        Ok(())
+    }
+
     fn streaming_http_upload(
         &self,
         handle: HandleId,
     ) -> Result<&StreamingHttpUpload, RuntimeError> {
-        self.streaming_http_uploads
-            .get(handle.0 as usize)
-            .and_then(Option::as_ref)
-            .ok_or_else(|| {
-                RuntimeError::builtin(format!("unknown HTTP upload Handle identity {}", handle.0))
-            })
+        self.streaming_http_uploads.get(&handle).ok_or_else(|| {
+            RuntimeError::builtin(format!("unknown HTTP upload Handle identity {}", handle.0))
+        })
     }
 
     fn issue_close_http_upload_resource(
@@ -553,15 +617,13 @@ impl IoSubsystem {
         request: RequestId,
         handle: HandleId,
     ) -> Result<(), RuntimeError> {
-        let Some(slot) = self.streaming_http_uploads.get_mut(handle.0 as usize) else {
+        let Some(resource) = self.streaming_http_uploads.remove(&handle) else {
             return Err(unknown_http_upload(handle));
         };
-        let Some(resource) = slot.take() else {
-            return Err(unknown_http_upload(handle));
-        };
-        resource
-            .close(request)
-            .map_err(|error| streaming_http_upload_issue_error(&error))?;
+        if let Err(error) = resource.close(request) {
+            resource.shutdown_and_join();
+            return Err(streaming_http_upload_issue_error(&error));
+        }
         let Some(request_slot) = self.requests.get_mut(request.0 as usize) else {
             solveig_base::ice!("close-upload request had no request-table slot");
         };
@@ -574,20 +636,26 @@ impl IoSubsystem {
         process: ChildProcessId,
     ) -> Result<&mut StreamingProcess, RuntimeError> {
         self.streaming_processes
-            .get_mut(process.0 as usize)
-            .and_then(Option::as_mut)
+            .get_mut(&process)
             .ok_or_else(|| unknown_streaming_process(process))
     }
 
     pub(super) fn register_streaming_process(
         &mut self,
         process: StreamingProcess,
-    ) -> Result<u32, RuntimeError> {
-        let raw = u32::try_from(self.streaming_processes.len()).map_err(|_too_many_processes| {
-            RuntimeError::builtin("child-process table exhausted".to_string())
-        })?;
-        self.streaming_processes.push(Some(process));
-        Ok(raw)
+    ) -> Result<u64, RuntimeError> {
+        let id = ChildProcessId(self.next_child_process);
+        let Some(next_child_process) = self.next_child_process.checked_add(1) else {
+            process.shutdown_and_join();
+            return Err(RuntimeError::builtin(
+                "child-process identity space exhausted".to_string(),
+            ));
+        };
+        self.next_child_process = next_child_process;
+        if self.streaming_processes.insert(id, process).is_some() {
+            solveig_base::ice!("new child process replaced a live identity")
+        }
+        Ok(id.0)
     }
 
     pub(super) fn issue_open_file(
@@ -641,21 +709,24 @@ impl IoSubsystem {
     }
 
     fn reserve_handle(&mut self, worker: usize) -> Result<HandleId, RuntimeError> {
-        let raw = u32::try_from(self.handle_workers.len()).map_err(|_too_many_handles| {
-            RuntimeError::builtin("handle table exhausted".to_string())
-        })?;
-        self.handle_workers.push(Some(worker));
-        self.streaming_http_uploads.push(None);
-        Ok(HandleId(raw))
+        let handle = self.next_handle()?;
+        if self.handle_workers.insert(handle, worker).is_some() {
+            solveig_base::ice!("new handle replaced a live worker route")
+        }
+        Ok(handle)
     }
 
     fn reserve_http_upload_handle(&mut self) -> Result<HandleId, RuntimeError> {
-        let raw = u32::try_from(self.handle_workers.len()).map_err(|_too_many_handles| {
-            RuntimeError::builtin("handle table exhausted".to_string())
-        })?;
-        self.handle_workers.push(None);
-        self.streaming_http_uploads.push(None);
-        Ok(HandleId(raw))
+        self.next_handle()
+    }
+
+    fn next_handle(&mut self) -> Result<HandleId, RuntimeError> {
+        let handle = HandleId(self.next_handle);
+        self.next_handle = self
+            .next_handle
+            .checked_add(1)
+            .ok_or_else(|| RuntimeError::builtin("handle identity space exhausted".to_string()))?;
+        Ok(handle)
     }
 
     pub(super) fn try_completion(
@@ -729,11 +800,7 @@ impl IoSubsystem {
                     drop(cancellation.send(ProcessSignal::Cancel));
                 }
                 IoCancellation::StreamingProcess(process) => {
-                    if let Some(process) = self
-                        .streaming_processes
-                        .get(process.0 as usize)
-                        .and_then(Option::as_ref)
-                    {
+                    if let Some(process) = self.streaming_processes.get(&process) {
                         process.cancel();
                     }
                 }
@@ -752,6 +819,11 @@ impl IoSubsystem {
         self.requests
             .iter()
             .any(|request| matches!(request.owner, Some(RequestOwner::Process(_))))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_live_streaming_processes(&self) -> bool {
+        !self.streaming_processes.is_empty()
     }
 
     pub(super) fn report_thread_failure(
@@ -822,19 +894,40 @@ impl IoSubsystem {
         &mut self,
         completion: IoCompletion,
     ) -> Result<Option<(RequestId, ProcessId, IoResult)>, RuntimeError> {
-        let Some(slot) = self.requests.get_mut(completion.id.0 as usize) else {
-            solveig_base::ice!("IO completion referenced an unknown request");
+        let (owner, opening_handle, closing_handle, closing_process, closing_http_upload) = {
+            let Some(slot) = self.requests.get_mut(completion.id.0 as usize) else {
+                solveig_base::ice!("IO completion referenced an unknown request");
+            };
+            let Some(owner) = slot.owner.take() else {
+                solveig_base::ice!("IO request completed more than once");
+            };
+            slot.worker = None;
+            slot.cancellation = None;
+            (
+                owner,
+                slot.opening_handle.take(),
+                slot.closing_handle.take(),
+                slot.closing_process.take(),
+                slot.closing_http_upload.take(),
+            )
         };
-        let Some(owner) = slot.owner.take() else {
-            solveig_base::ice!("IO request completed more than once");
-        };
-        slot.worker = None;
-        slot.cancellation = None;
-        if let Some(process) = slot.closing_process.take() {
+        if let Some(process) = closing_process {
             process.join()?;
         }
-        if let Some(upload) = slot.closing_http_upload.take() {
+        if let Some(upload) = closing_http_upload {
             upload.join()?;
+        }
+        if let Some(handle) = closing_handle {
+            self.handle_workers.remove(&handle);
+        }
+        if let Some(handle) = opening_handle {
+            match (&owner, &completion.result) {
+                (RequestOwner::Cancelled, _) => self.cleanup_unclaimed_handle(handle)?,
+                (RequestOwner::Process(_), IoResult::Failed(_)) => {
+                    self.release_opening_handle(handle);
+                }
+                (RequestOwner::Process(_), _) => {}
+            }
         }
         self.free_requests.push(completion.id.0);
         Ok(match (owner, completion.result) {
@@ -843,24 +936,34 @@ impl IoSubsystem {
                 process.shutdown_and_join();
                 None
             }
-            (RequestOwner::Cancelled, IoResult::HttpOpened(response)) => {
-                let worker = self
-                    .handle_workers
-                    .get(response.body.0 as usize)
-                    .and_then(|worker| *worker)
-                    .and_then(|index| self.workers.get(index))
-                    .expect("ICE: acquired HTTP handle has a live worker");
-                worker
-                    .send(IoWork::CloseHttp(response.body))
-                    .map_err(|_disconnected| {
-                        RuntimeError::builtin(
-                            "IO worker stopped before cancelled HTTP cleanup".to_string(),
-                        )
-                    })?;
-                None
-            }
             (RequestOwner::Cancelled, _result) => None,
         })
+    }
+
+    fn release_opening_handle(&mut self, handle: HandleId) {
+        self.handle_workers.remove(&handle);
+        if let Some(upload) = self.streaming_http_uploads.remove(&handle) {
+            upload.shutdown_and_join();
+        }
+    }
+
+    fn cleanup_unclaimed_handle(&mut self, handle: HandleId) -> Result<(), RuntimeError> {
+        if let Some(upload) = self.streaming_http_uploads.remove(&handle) {
+            upload.shutdown_and_join();
+        }
+        let Some(worker_index) = self.handle_workers.remove(&handle) else {
+            return Ok(());
+        };
+        let Some(worker) = self.workers.get(worker_index) else {
+            solveig_base::ice!("unclaimed handle had an absent worker")
+        };
+        worker
+            .send(IoWork::CloseHandle(handle))
+            .map_err(|_disconnected| {
+                RuntimeError::builtin(
+                    "IO worker stopped before cancelled handle cleanup".to_string(),
+                )
+            })
     }
 }
 
@@ -884,10 +987,10 @@ impl Drop for IoSubsystem {
                 upload.shutdown_and_join();
             }
         }
-        for process in self.streaming_processes.drain(..).flatten() {
+        for (_, process) in std::mem::take(&mut self.streaming_processes) {
             process.shutdown_and_join();
         }
-        for upload in self.streaming_http_uploads.drain(..).flatten() {
+        for (_, upload) in std::mem::take(&mut self.streaming_http_uploads) {
             upload.shutdown_and_join();
         }
 
@@ -931,6 +1034,19 @@ fn streaming_http_upload_issue_error(error: &io::Error) -> RuntimeError {
     RuntimeError::builtin(format!("failed to issue HTTP upload IO: {error}"))
 }
 
+fn stale_handle_worker(handle: HandleId) -> usize {
+    match handle {
+        crate::handle::STDIN_HANDLE => INPUT_WORKER,
+        crate::handle::STDOUT_HANDLE => STDOUT_WORKER,
+        crate::handle::STDERR_HANDLE => STDERR_WORKER,
+        _ => {
+            let offset = usize::try_from(handle.0 % GENERAL_WORKER_COUNT as u64)
+                .unwrap_or_else(|_| solveig_base::ice!("general worker offset did not fit usize"));
+            GENERAL_WORKER_START + offset
+        }
+    }
+}
+
 fn validate_environment_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         Err("environment variable names cannot be empty".to_string())
@@ -938,5 +1054,95 @@ fn validate_environment_name(name: &str) -> Result<(), String> {
         Err("environment variable names cannot contain '=' or NUL".to_string())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opening_slot(owner: RequestOwner, handle: HandleId) -> RequestSlot {
+        RequestSlot {
+            owner: Some(owner),
+            worker: None,
+            cancellation: None,
+            opening_handle: Some(handle),
+            closing_handle: None,
+            closing_process: None,
+            closing_http_upload: None,
+        }
+    }
+
+    #[test]
+    fn released_handle_routes_do_not_accumulate_or_alias() {
+        let mut io = IoSubsystem::inactive();
+        let first = io
+            .reserve_handle(GENERAL_WORKER_START)
+            .expect("first handle");
+        io.release_opening_handle(first);
+
+        for _ in 0..10_000 {
+            let handle = io
+                .reserve_handle(GENERAL_WORKER_START)
+                .expect("handle identity should remain available");
+            assert_ne!(handle, first);
+            io.release_opening_handle(handle);
+        }
+
+        assert!(io.handle_workers.is_empty());
+        assert!(io.streaming_http_uploads.is_empty());
+        assert_eq!(io.next_handle, FIRST_FILE_HANDLE + 10_001);
+    }
+
+    #[test]
+    fn cancelled_acquisition_closes_the_unclaimed_worker_handle() {
+        let mut io = IoSubsystem::inactive();
+        let (worker_tx, worker_rx) = mpsc::channel();
+        io.workers.push(worker_tx);
+        let handle = io.reserve_handle(0).expect("reserved handle");
+        io.requests
+            .push(opening_slot(RequestOwner::Cancelled, handle));
+
+        let completion = IoCompletion {
+            id: RequestId(0),
+            result: IoResult::Handle(handle),
+        };
+        assert!(
+            io.finish_completion(completion)
+                .expect("cancelled completion should clean up")
+                .is_none()
+        );
+        assert!(!io.handle_workers.contains_key(&handle));
+        assert!(matches!(
+            worker_rx.try_recv(),
+            Ok(IoWork::CloseHandle(closed)) if closed == handle
+        ));
+    }
+
+    #[test]
+    fn failed_acquisition_releases_its_route_without_worker_cleanup() {
+        let mut io = IoSubsystem::inactive();
+        let handle = io
+            .reserve_handle(GENERAL_WORKER_START)
+            .expect("reserved handle");
+        let owner = ProcessId::from_u64(7);
+        io.requests
+            .push(opening_slot(RequestOwner::Process(owner), handle));
+
+        let completion = IoCompletion {
+            id: RequestId(0),
+            result: IoResult::Failed(IoFailure::Handle(HandleFailure::Open {
+                path: PathBuf::from("missing"),
+                source: io::Error::new(io::ErrorKind::NotFound, "missing"),
+            })),
+        };
+        let Some((_request, completed_owner, IoResult::Failed(_))) = io
+            .finish_completion(completion)
+            .expect("failed completion should remain deliverable")
+        else {
+            panic!("failed acquisition returned an unexpected completion")
+        };
+        assert_eq!(completed_owner, owner);
+        assert!(!io.handle_workers.contains_key(&handle));
     }
 }

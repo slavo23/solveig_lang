@@ -277,8 +277,8 @@ the runtime is destroyed, so stale completion data cannot wake a different
 process.
 
 TCP and UDP do not consume those four workers. One `mio` event-loop thread owns
-every listener, byte stream, and datagram socket in a monotonic `SocketId` side
-table. It records pending accept, connect, send, receive, send-to, and
+every listener, byte stream, and datagram socket in a live-only map keyed by a
+monotonic `SocketId`. It records pending accept, connect, send, receive, send-to, and
 receive-from operations and reports readiness through the same scheduler
 completion path. Many green threads can therefore wait on different sockets
 without exhausting a thread pool.
@@ -316,7 +316,9 @@ message boundaries: each `sendDatagram` is one message, and each
 messages are consumed and rejected rather than silently truncated.
 
 The raw `Socket` identity remains package-internal plumbing. Descriptors never
-live in the moving heap, GC never closes sockets, and ids are not reused.
+live in the moving heap, GC never closes sockets, and ids are not reused. Close
+removes the map entry entirely, so a long-running program retains metadata for
+live sockets rather than every socket it has ever opened.
 `std.http` remains the high-level platform-verified HTTPS client. `std.tls`
 provides a separate rank-2-scoped raw client stream, using platform trust by
 default or explicit PEM roots without an insecure verification mode. TLS

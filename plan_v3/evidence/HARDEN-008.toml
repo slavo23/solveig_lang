@@ -1,0 +1,69 @@
+task = "HARDEN-008"
+profile = "release-hardening"
+workspace_fingerprint = "83fa9625530c153f234a153ac118d5ae21aba803"
+unix_timestamp = 1798198656
+passed = true
+
+[[commands]]
+program = "cargo"
+args = [
+    "xtask",
+    "test",
+    "all",
+]
+duration_milliseconds = 894690
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "xtask",
+    "test",
+    "stress",
+]
+duration_milliseconds = 443055
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "fmt",
+    "--all",
+    "--",
+    "--check",
+]
+duration_milliseconds = 1574
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "cargo"
+args = [
+    "clippy",
+    "--workspace",
+    "--all-targets",
+    "--all-features",
+    "--",
+    "-D",
+    "warnings",
+]
+duration_milliseconds = 137631
+passed = true
+
+[commands.environment]
+
+[[commands]]
+program = "git"
+args = [
+    "diff",
+    "--check",
+]
+duration_milliseconds = 219
+passed = true
+
+[commands.environment]

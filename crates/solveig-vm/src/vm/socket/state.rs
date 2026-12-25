@@ -482,7 +482,9 @@ fn valid_port(port: i64) -> io::Result<u16> {
 }
 
 pub(super) fn socket_token(id: SocketId) -> Token {
-    let token = (id.0 as usize)
+    let raw = usize::try_from(id.0)
+        .unwrap_or_else(|_| solveig_base::ice!("allocated socket id does not fit an event token"));
+    let token = raw
         .checked_add(1)
         .unwrap_or_else(|| solveig_base::ice!("socket token overflow"));
     Token(token)
@@ -490,7 +492,7 @@ pub(super) fn socket_token(id: SocketId) -> Token {
 
 pub(super) fn socket_id_from_token(token: Token) -> Option<SocketId> {
     let raw = token.0.checked_sub(1)?;
-    u32::try_from(raw).ok().map(SocketId)
+    u64::try_from(raw).ok().map(SocketId)
 }
 
 pub(super) fn closed_socket_error() -> io::Error {

@@ -15,9 +15,9 @@ pub enum Value {
     Float(f64),
     Char(char),
     ThreadId(u64),
-    SocketId(u32),
-    HandleId(u32),
-    ChildProcessId(u32),
+    SocketId(u64),
+    HandleId(u64),
+    ChildProcessId(u64),
     StdGen(StdGen),
     CtorFn { tag: u16, arity: u16 },
     FunctionRef { chunk: u32, arity: u16 },
@@ -47,8 +47,8 @@ impl PartialEq for Value {
             (Value::Int(lhs), Value::Int(rhs)) => lhs == rhs,
             (Value::Float(lhs), Value::Float(rhs)) => lhs.to_bits() == rhs.to_bits(),
             (Value::Char(lhs), Value::Char(rhs)) => lhs == rhs,
-            (Value::ThreadId(lhs), Value::ThreadId(rhs)) => lhs == rhs,
-            (Value::SocketId(lhs), Value::SocketId(rhs))
+            (Value::ThreadId(lhs), Value::ThreadId(rhs))
+            | (Value::SocketId(lhs), Value::SocketId(rhs))
             | (Value::HandleId(lhs), Value::HandleId(rhs))
             | (Value::ChildProcessId(lhs), Value::ChildProcessId(rhs)) => lhs == rhs,
             (Value::StdGen(lhs), Value::StdGen(rhs)) => lhs == rhs,

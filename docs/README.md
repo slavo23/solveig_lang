@@ -47,6 +47,7 @@ The reference pages summarize that source; they do not define a second API.
 - [Debugging hooks](debugging-hooks.md)
 - [Benchmark policy and recorded methodology](benchmarks.md)
 - [Test suites, tiers, and contributor commands](testing.md)
+- [Release readiness, audited guarantees, and supported boundaries](release-readiness.md)
 - [`plan_v3/`](../plan_v3/) for architecture, decisions, registries, and
   evidence-backed progress
 

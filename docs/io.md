@@ -52,6 +52,8 @@ copyText source destination =
 Using a closed handle raises `IOError ResourceVanished` with the attempted
 operation recorded in `ioErrorOperation`. Handle identities
 are not reused within a runtime, so a stale identity cannot alias a later file.
+Close removes the worker entry, scheduler route, and retained path metadata;
+the monotonic identity counter does not imply an append-only resource table.
 
 ## Scoped file streams
 

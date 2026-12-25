@@ -15,8 +15,8 @@ Add `lints.workspace = true` to every new crate's `Cargo.toml` (see
 CODE_GUIDE §14 — workspace lints are not inherited automatically).
 
 Owner-approved during V3 raw TLS work on 2026-09-02: `solveig-vm` may depend
-directly on `rustls` 0.23.43 and `rustls-platform-verifier` 0.7.0, and the root
-test target may use `rustls` 0.23.43 as a development dependency. The narrow
+directly on `rustls` 0.23.46 and `rustls-platform-verifier` 0.7.0, and the root
+test target may use `rustls` 0.23.46 as a development dependency. The narrow
 `Arc<ClientConfig>`/`Arc<ServerConfig>` ownership required at Rustls library
 boundaries is also approved; it does not permit Arc-backed VM state or a new
 shared-state abstraction.

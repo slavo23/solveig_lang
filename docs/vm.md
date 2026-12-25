@@ -778,6 +778,14 @@ not managed-heap bytes. Their lifecycle is bounded by the existing handle,
 request-cancellation, streaming, and structured-cleanup machinery; Rust does
 not expose fallible allocation for every third-party arithmetic intermediate.
 
+Host identities are monotonic 64-bit values, but their storage is live-only.
+Worker handle tables, scheduler routes, socket entries, HTTP uploads, and
+scoped children use ordered maps that remove the entry and its path or label
+metadata at close. Ids are never reused, so removing an entry cannot make a
+stale value refer to a later resource. If cancellation wins while a file or
+HTTP acquisition is finishing, the scheduler asks the owning worker to close
+the unclaimed resource before removing its route.
+
 `ThreadId` contains a monotonic runtime-local `ProcessId`, not a physical slot
 number. Process stacks, continuations, binding storage, and temporary roots
 start with zero capacity. After the scheduler has handled a non-main terminal
@@ -829,8 +837,8 @@ everything it can retain and is safely detached. The strict-process worker
 remains scoped: it observes cancellation, terminates and reaps its direct child,
 then joins even when its completion receiver has already closed.
 
-TCP and UDP resources live only in the socket thread's monotonic side table
-keyed by `SocketId`. A package-internal Solveig `Socket` value is the typed id,
+TCP and UDP resources live only in the socket thread's live-resource map keyed
+by monotonic `SocketId`. A package-internal Solveig `Socket` value is the typed id,
 never an OS descriptor or a heap slot, so copying collection cannot move or
 duplicate the resource. Public `TcpConnection scope`, `TcpListener scope`, and
 `UdpSocket scope` values wrap that identity behind rank-2 owners.

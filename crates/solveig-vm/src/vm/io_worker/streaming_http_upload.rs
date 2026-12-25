@@ -113,7 +113,9 @@ pub(super) fn start(
         .name("solveig-http-upload".to_string())
         .spawn(move || {
             let result = super::super::http::open_response(&super::super::http::agent(), request);
-            let state = control.lock().expect("HTTP upload control poisoned");
+            let state = control
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let current = state.current;
             let closing = state.closing;
             let shutdown = state.shutdown;

@@ -13,13 +13,13 @@ mio = { version = "1.2.2", features = ["net", "os-poll"] }
 num-bigint.workspace = true
 num-integer.workspace = true
 num-traits.workspace = true
-rustls = { version = "0.23.43", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.0"
 solveig-ast = { path = "../solveig-ast" }
 solveig-base = { path = "../solveig-base" }
 solveig-lower = { path = "../solveig-lower" }
 ureq = { version = "3.4.0", default-features = false, features = ["rustls", "platform-verifier"] }
-url = "2.5.8"
+url = "2.5.9"
 
 [lints]
 workspace = true

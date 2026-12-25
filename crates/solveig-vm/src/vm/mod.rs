@@ -223,12 +223,12 @@ pub enum BlockReason {
 pub struct RequestId(u32);
 
 /// Identifies one explicitly managed TCP or UDP resource in the runtime side table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SocketId(u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SocketId(u64);
 
 /// Identifies one scoped child-process resource in the runtime side table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ChildProcessId(u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChildProcessId(u64);
 
 /// Identifies one global slot in the runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

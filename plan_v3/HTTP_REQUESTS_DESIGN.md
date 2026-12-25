@@ -61,7 +61,7 @@ crosses the host boundary. File paths resolve against the runtime-local cwd
 before host work.
 
 One manual redirect loop wraps ureq's maintained framing/TLS transport. The
-direct `url` 2.5.8 dependency owns absolute parsing, relative `Location`
+	direct `url` 2.5.9 dependency owns absolute parsing, relative `Location`
 resolution, origin comparison, and query/form encoding. One original deadline
 covers all attempts. A 303 changes non-HEAD to GET; 301/302 change POST to GET;
 307/308 preserve method and body. Cross-origin redirects remove Authorization,
